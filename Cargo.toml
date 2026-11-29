@@ -26,6 +26,11 @@ base64 = "0.23"
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["net", "rt-multi-thread"], optional = true }
 
+[dev-dependencies]
+# Dev-only: drives the router in-process so every advertised path is covered
+# without binding a socket. Not part of the published dependency set.
+tower = { version = "0.5", features = ["util"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

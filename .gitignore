@@ -1,2 +1,5 @@
 /target
 /.workbuddy/
+# cargo-mutants report directories (a rerun archives the previous one as .old)
+/mutants.out
+/mutants.out.old

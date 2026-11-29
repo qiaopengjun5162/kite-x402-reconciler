@@ -28,6 +28,32 @@ sources) and `typos`. CI runs the same checks in two jobs (`quality` and
 `make cov` writes `coverage/lcov.info`; `make changes` generates release notes
 from conventional commits via git-cliff without rewriting `CHANGELOG.md`.
 
+## Mutation testing
+
+`make mutants` runs the whole crate; `make mutants-diff` mutates only the lines
+this branch changed (diff against `origin/master`, override with
+`MUTANTS_BASE=...`). CI runs the diff-scoped form on PRs and the full form
+weekly.
+
+Both always pass `--all-features`. This is not cosmetic: without it every mutant
+in the optional `web` module is reported as *survived* because the module is not
+compiled, which looks like a test gap that does not exist (43 phantom survivors
+on the first run of this project).
+
+Rules for acting on a survivor:
+
+| Survivor | Action |
+|---|---|
+| A guard no test exercises | Add the positive counterexample. Most gaps are this. |
+| A display branch with identical output for all inputs | Argue it as equivalent in RFC 0002; do not add a test that only restates the implementation. |
+| A real defect | Fix it, and keep the killing test. |
+
+The recurring lesson: **a test that only asserts the absence of a finding is
+satisfied by a function that never finds anything.** `is_hex_string` could be
+replaced by `true` — accepting any address or transaction hash — while every
+test stayed green, because the only tests for that path asserted that a
+well-formed value was *not* flagged.
+
 ## Coverage scenarios
 
 | Layer | What is covered |

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Mutation testing as a quality gate (`make mutants`, `make mutants-diff`,
+  `cargo-mutants` in CI on PRs and weekly). Mutation testing deliberately breaks
+  the source and requires the test set to notice, which is the only mechanical
+  answer to "would any test fail if this line were wrong?". It immediately found
+  real gaps that a green suite and 100% line coverage had hidden: the address and
+  transaction-hash shape checks could be replaced by `true` without a single test
+  failing, the ledger record counts were never asserted, the HTML severity
+  classes could be inverted, and most of the `web` router (including the 400
+  mapping for a malformed body) was never exercised end to end. All gaps were
+  closed with assertions; no production code changed. Recorded as RFC 0002.
+
 - Engineering gates, inspired by Tyr Chen's `rust-lib-template`: a `Makefile`
   with one `make check` entry point for every check CI runs (fmt, clippy,
   tests including the `web` feature, MSRV 1.88 for both feature sets,

@@ -233,6 +233,21 @@ are defined in the [Makefile](Makefile), the dependency policy in
 [deny.toml](deny.toml), and the engineering rules in [AGENTS.md](AGENTS.md) and
 [specs/](specs/).
 
+Coverage says a line ran; it does not say an assertion depended on it. Mutation
+testing answers the second question by breaking the source on purpose and
+requiring the tests to notice:
+
+```bash
+make mutants        # whole crate, ~4 min on 8 cores
+make mutants-diff   # only the lines this branch changed (the PR gate)
+```
+
+Both pass `--all-features`; without it every mutant in the optional `web`
+module would be reported as survived simply because the module is not compiled.
+A survivor is triaged as a test gap, an equivalent mutant, or a defect — the
+policy and the current accepted list are in
+[RFC 0002](specs/rfcs/0002-mutation-tested-quality.md).
+
 `tests/panic_safety.rs` feeds pseudo-random bytes and adversarial-but-parseable
 ledgers through every public entry point: parsing must return `Err` rather than
 panic, and `reconcile` must stay consistent under that input — swapping the two

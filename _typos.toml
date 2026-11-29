@@ -3,4 +3,6 @@
 # never by weakening the checker globally.
 
 [files]
-extend-exclude = ["CHANGELOG.md", "target/"]
+# `mutants.out/` holds compiler command lines and paths produced by
+# cargo-mutants; they are machine output, not prose this project spells.
+extend-exclude = ["CHANGELOG.md", "target/", "mutants.out*/"]

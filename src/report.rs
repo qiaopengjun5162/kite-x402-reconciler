@@ -902,6 +902,236 @@ mod tests {
     }
 
     #[test]
+    fn html_marks_severity_only_when_the_count_is_nonzero() {
+        // The severity class is the entire reason the HTML view exists: a card
+        // with a non-zero count must be painted, and a clean ledger must not be
+        // painted red. Mutation testing found the `count > 0` guards untested —
+        // flipping or negating them kept every existing assertion green because
+        // only the label and value were checked.
+        let dirty = ValidationReport {
+            checked: 1,
+            errors: 1,
+            warnings: 1,
+            issues: vec![Issue {
+                index: 0,
+                code: "invalid-network",
+                severity: Severity::Error,
+                message: "x".into(),
+            }],
+        };
+        let html = render_full_report(&Summary::default(), &dirty, Format::Html);
+        assert!(html.contains("class=\"card err\""), "errors must be marked");
+        assert!(
+            html.contains("class=\"card warn\""),
+            "warnings must be marked"
+        );
+
+        let clean = ValidationReport::default();
+        let html = render_full_report(&Summary::default(), &clean, Format::Html);
+        assert!(
+            !html.contains("class=\"card err\""),
+            "clean must be unmarked"
+        );
+        assert!(
+            !html.contains("class=\"card warn\""),
+            "clean must be unmarked"
+        );
+
+        // Same rule for the overview cards: only a non-zero failure count may
+        // warn.
+        let failing = Summary {
+            total: Totals {
+                failed: 1,
+                ..Totals::default()
+            },
+            ..Summary::default()
+        };
+        assert!(render_summary(&failing, Format::Html).contains("class=\"card warn\""));
+        assert!(!render_summary(&Summary::default(), Format::Html).contains("class=\"card warn\""));
+
+        // And for reconciliation: a diff with findings is an error, an empty
+        // one is not.
+        let record = |transaction: &str| SettlementRecord {
+            success: true,
+            error_reason: None,
+            error_message: None,
+            payer: None,
+            transaction: transaction.into(),
+            network: "eip155:1".into(),
+            amount: Some("1".into()),
+            resource: None,
+            timestamp: None,
+            nonce: None,
+        };
+        let one_sided = crate::diff::reconcile(&[], &[record("0xaa")]);
+        assert!(render_diff(&one_sided, Format::Html).contains("class=\"card err\""));
+        let empty = crate::diff::reconcile(&[], &[]);
+        assert!(!render_diff(&empty, Format::Html).contains("class=\"card err\""));
+    }
+
+    #[test]
+    fn text_reports_warn_about_incomplete_or_unreconciled_data() {
+        // These warnings are the only signal that a total is *not* the whole
+        // story. If the `> 0` guard on either one is wrong, a reader sees a
+        // confident number built from data that was silently dropped.
+        let totals = Totals {
+            amount_overflows: 2,
+            ..Totals::default()
+        };
+        let mut by_network = BTreeMap::new();
+        by_network.insert("eip155:1".to_owned(), totals);
+        let summary = Summary {
+            record_count: 1,
+            total: Totals {
+                count: 1,
+                amount_overflows: 2,
+                ..Totals::default()
+            },
+            by_network,
+            ..Summary::default()
+        };
+        assert!(
+            render_summary(&summary, Format::Text).contains("exceeded u128::MAX"),
+            "an overflowed total must say so"
+        );
+        assert!(!render_summary(&Summary::default(), Format::Text).contains("exceeded"));
+
+        let unidentifiable = SettlementRecord {
+            success: true,
+            error_reason: None,
+            error_message: None,
+            payer: None,
+            transaction: "   ".into(),
+            network: "eip155:1".into(),
+            amount: Some("1".into()),
+            resource: None,
+            timestamp: None,
+            nonce: None,
+        };
+        let diff = crate::diff::reconcile(&[unidentifiable], &[]);
+        assert!(
+            render_diff(&diff, Format::Text).contains("NOT reconciled"),
+            "a hash-less record must not be silently skipped"
+        );
+    }
+
+    #[test]
+    fn html_calls_out_data_gaps_and_empty_sections() {
+        // Two cases where the numbers on screen are not the whole story: a
+        // total that dropped records, and a section with no rows. Both must be
+        // labelled, never left to look like "nothing to report".
+        let summary = Summary {
+            record_count: 1,
+            total: Totals {
+                count: 1,
+                amount_overflows: 1,
+                ..Totals::default()
+            },
+            ..Summary::default()
+        };
+        assert!(
+            render_summary(&summary, Format::Html).contains("exceeded u128::MAX"),
+            "an overflowed total must be called out in the HTML view too"
+        );
+        assert!(!render_summary(&Summary::default(), Format::Html).contains("exceeded"));
+
+        let clean = ValidationReport::default();
+        let clean_html = render_validation(&clean, Format::Html);
+        assert!(
+            clean_html.contains("No findings"),
+            "a clean report must say so rather than render a bare header"
+        );
+        assert!(
+            !clean_html.contains("class=\"card err\"")
+                && !clean_html.contains("class=\"card warn\""),
+            "a clean report must not be painted red or amber"
+        );
+        assert!(
+            render_summary(&Summary::default(), Format::Html).contains("No records."),
+            "an empty grouping must be labelled, not rendered as a header alone"
+        );
+
+        // Severity classes on the validation card, not just on the report one.
+        let dirty = ValidationReport {
+            checked: 1,
+            errors: 1,
+            warnings: 1,
+            issues: vec![Issue {
+                index: 0,
+                code: "zero-amount",
+                severity: Severity::Warning,
+                message: "x".into(),
+            }],
+        };
+        let html = render_validation(&dirty, Format::Html);
+        assert!(html.contains("class=\"card err\""), "errors must be marked");
+        assert!(
+            html.contains("class=\"card warn\""),
+            "warnings must be marked"
+        );
+
+        // A skipped record is invisible in the totals unless it is announced.
+        let hashless = SettlementRecord {
+            success: true,
+            error_reason: None,
+            error_message: None,
+            payer: None,
+            transaction: "   ".into(),
+            network: "eip155:1".into(),
+            amount: Some("1".into()),
+            resource: None,
+            timestamp: None,
+            nonce: None,
+        };
+        let skipped = crate::diff::reconcile(&[hashless], &[]);
+        assert!(render_diff(&skipped, Format::Html).contains("NOT reconciled"));
+        let empty = crate::diff::reconcile(&[], &[]);
+        assert!(
+            render_diff(&empty, Format::Html).contains("None."),
+            "an empty discrepancy table must say None. instead of vanishing"
+        );
+        assert!(!render_diff(&empty, Format::Html).contains("NOT reconciled"));
+        assert!(!render_diff(&empty, Format::Text).contains("NOT reconciled"));
+    }
+
+    #[test]
+    fn csv_diff_attributes_one_sided_amounts_to_the_right_column() {
+        // The local/facilitator columns must match the section name, otherwise
+        // a spreadsheet reader attributes the amount to the wrong ledger —
+        // exactly the mistake reconciliation exists to catch.
+        let one = |transaction: &str| SettlementRecord {
+            success: true,
+            error_reason: None,
+            error_message: None,
+            payer: Some("0xpayer".into()),
+            transaction: transaction.into(),
+            network: "eip155:1".into(),
+            amount: Some("1".into()),
+            resource: None,
+            timestamp: None,
+            nonce: None,
+        };
+        let diff = crate::diff::reconcile(&[one("0xaa")], &[one("0xbb")]);
+        let csv = render_diff(&diff, Format::Csv);
+        let columns = |section: &str| {
+            csv.lines()
+                .find(|line| line.starts_with(section))
+                .unwrap_or_else(|| panic!("no {section} row in:\n{csv}"))
+                .split(',')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let local = columns("only_local");
+        assert_eq!(local[1], "0xaa");
+        assert_eq!(local[2], "1", "local amount belongs in the local column");
+        assert_eq!(local[3], "", "facilitator column must stay empty");
+        let facilitator = columns("only_facilitator");
+        assert_eq!(facilitator[1], "0xbb");
+        assert_eq!(facilitator[2], "", "local column must stay empty");
+        assert_eq!(facilitator[3], "1");
+    }
+
+    #[test]
     fn renders_validation_json_and_csv() {
         let report = ValidationReport {
             checked: 1,

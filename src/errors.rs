@@ -37,3 +37,39 @@ impl From<std::io::Error> for ReconcileError {
 
 /// Convenience alias used across the crate.
 pub type Result<T> = std::result::Result<T, ReconcileError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_name_the_layer_that_failed() {
+        // These strings are what a user sees when a ledger cannot be read, and
+        // they are what distinguishes "your file is malformed" from "the OS
+        // refused the read". Mutation testing found nothing asserted them.
+        let decode = ReconcileError::Decode("expected value at line 1".into());
+        assert_eq!(decode.to_string(), "decode error: expected value at line 1");
+
+        let io = ReconcileError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
+        assert_eq!(io.to_string(), "io error: gone");
+    }
+
+    #[test]
+    fn only_io_errors_chain_to_a_source() {
+        // Hand-rolled `source()` (no `thiserror`): an I/O error must expose its
+        // cause so `anyhow` prints the whole chain; a decode error has no cause
+        // and must not fake one.
+        let io = ReconcileError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        let source = std::error::Error::source(&io).expect("io errors chain");
+        assert_eq!(source.to_string(), "denied");
+
+        let decode = ReconcileError::Decode("bad".into());
+        assert!(
+            std::error::Error::source(&decode).is_none(),
+            "decode errors have no underlying cause"
+        );
+    }
+}

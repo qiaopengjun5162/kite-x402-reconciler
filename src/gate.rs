@@ -132,6 +132,19 @@ mod tests {
     }
 
     #[test]
+    fn threshold_names_match_the_cli_values() {
+        // `as_str` is printed in the "gate failed (--fail-on ...)" message, so
+        // it must be the same word the user typed and the same word
+        // `FromStr` accepts. Mutation testing showed nothing asserted it.
+        assert_eq!(FailOn::None.as_str(), "none");
+        assert_eq!(FailOn::Error.as_str(), "error");
+        assert_eq!(FailOn::Warning.as_str(), "warning");
+        for level in [FailOn::None, FailOn::Error, FailOn::Warning] {
+            assert_eq!(level.as_str().parse::<FailOn>(), Ok(level));
+        }
+    }
+
+    #[test]
     fn strict_can_only_raise_the_threshold() {
         // Mirrors the `validate --strict` rule: never silently relax.
         assert_eq!(FailOn::None.max(FailOn::Error), FailOn::Error);

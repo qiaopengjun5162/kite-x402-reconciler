@@ -72,6 +72,31 @@ add dependencies deliberately removed.
   base**, fix it, then reverse-verify the test fails again when the fix is
   removed. This is the project's definition of "a real bug was fixed".
 
+## Test strength (the thing to actually review)
+
+- **Assert both directions.** A test that only checks the *absence* of a
+  finding ("a padded hash must not be flagged") is satisfied by a function that
+  never flags anything. Every guard needs a positive counterexample next to its
+  negative one. Mutation testing found `is_hex_string -> true` surviving the
+  whole suite for exactly this reason.
+- **The diff is not the deliverable; the verification set is.** Reviewing a
+  change means asking "which test would fail if this line were wrong?", not
+  re-reading the implementation. If no test would fail, the change is not
+  verified no matter how clean it reads.
+- `make mutants` (full) and `make mutants-diff` (changed lines only) break the
+  source on purpose and require the test set to notice. **Always pass
+  `--all-features`** — the Makefile does — or every `web` mutant is reported as
+  survived because the module is not compiled.
+- A surviving mutant is one of three things: a **test gap** (add the missing
+  assertion), an **equivalent mutant** (the code and its mutation behave
+  identically for all inputs — acceptable, must be reasoned about in
+  `specs/rfcs/0002-mutation-tested-quality.md`), or a **real defect**. Decide
+  which before moving on; do not silently accept a number.
+- Prefer assertions on observable contracts (exit codes, rendered text, CSS
+  severity classes, counts) over assertions on internals. The HTML report's
+  `class="card err"` is user-visible behaviour, not decoration.
+
+
 ## Documentation & specs
 
 - `docs/` holds the user contract (ARCHITECTURE / USAGE / TESTING / DESIGN).

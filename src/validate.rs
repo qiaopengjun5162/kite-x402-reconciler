@@ -378,6 +378,58 @@ mod tests {
     }
 
     #[test]
+    fn malformed_identifiers_are_flagged() {
+        // The neighbouring tests only assert the *absence* of a finding for a
+        // well-formed value. Mutation testing showed what that misses: replacing
+        // `is_hex_string` with `true` keeps every one of them green, so the
+        // malformed side of the contract was never exercised. These are the
+        // positive counterexamples that pin the shape checks down.
+        let good_tx = format!("0x{}", "a".repeat(64));
+        let cases: [(Option<String>, String, &str); 6] = [
+            // (payer, transaction, expected issue code)
+            (None, "0xabc".to_owned(), "invalid-transaction"),
+            (None, format!("0x{}", "z".repeat(64)), "invalid-transaction"),
+            (None, "a".repeat(64), "invalid-transaction"),
+            (Some("0x1234".to_owned()), good_tx.clone(), "invalid-payer"),
+            (
+                Some(format!("0x{}", "q".repeat(40))),
+                good_tx.clone(),
+                "invalid-payer",
+            ),
+            (Some("b".repeat(40)), good_tx.clone(), "invalid-payer"),
+        ];
+
+        for (payer, transaction, expected) in cases {
+            let mut r = record("eip155:2424", &transaction, Some("100"));
+            r.payer = payer;
+            let report = validate_all(&[r]);
+            let found = report
+                .issues
+                .iter()
+                .map(|issue| issue.code)
+                .collect::<Vec<_>>();
+            assert!(
+                found.contains(&expected),
+                "{transaction:?} must be flagged as {expected}, got {found:?}",
+            );
+        }
+
+        // `0X` is an accepted prefix, and a correctly shaped identifier must not
+        // be flagged: the length and character checks have to both hold, not
+        // either one (a `&&` -> `||` mutant passed with length-only values).
+        let mut r = record("eip155:2424", &format!("0X{}", "a".repeat(64)), Some("100"));
+        r.payer = Some(format!("0X{}", "b".repeat(40)));
+        let report = validate_all(&[r]);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == "invalid-transaction" || i.code == "invalid-payer"),
+            "an uppercase 0X identifier of the right shape must pass"
+        );
+    }
+
+    #[test]
     fn detects_duplicate_transaction() {
         let tx = format!("0x{}", "b".repeat(64));
         let report = validate_all(&[record("eip155:1", &tx, None), record("eip155:1", &tx, None)]);

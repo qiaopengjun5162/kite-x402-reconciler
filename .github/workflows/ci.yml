@@ -5,6 +5,11 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # Full mutation run. Too slow for every push, so the trend is tracked weekly
+  # and can be triggered by hand before a release.
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -59,3 +64,36 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check with minimum supported Rust
         run: cargo check --locked --all-targets
+
+  # Quality is a property of the verification set, not of how closely someone
+  # read the diff. This job deliberately breaks the source and requires the
+  # tests to notice; a mutant that survives marks a test that only pretends to
+  # cover its line.
+  mutants:
+    name: mutation testing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-mutants
+      # --all-features is mandatory. Without it every mutant in the optional
+      # `web` module is reported as "survived" merely because the module is not
+      # compiled, which reads as a test gap that does not exist.
+      - name: Mutate only the lines this PR changes
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff "origin/${{ github.base_ref }}...HEAD" > "$RUNNER_TEMP/pr.diff"
+          cargo mutants --all-features --in-diff "$RUNNER_TEMP/pr.diff"
+      - name: Mutate the whole crate
+        if: github.event_name != 'pull_request'
+        run: cargo mutants --all-features
+      - name: Upload the mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants
+          path: mutants.out/
+          if-no-files-found: ignore

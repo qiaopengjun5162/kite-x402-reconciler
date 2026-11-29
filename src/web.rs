@@ -242,4 +242,79 @@ mod tests {
         let body = Bytes::from_static(b"not json");
         assert!(runtime().block_on(report_json(body)).is_err());
     }
+
+    fn request(
+        rt: &tokio::runtime::Runtime,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (axum::http::StatusCode, String) {
+        use tower::ServiceExt;
+        rt.block_on(async {
+            let response = router().oneshot(request).await.expect("router responds");
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
+                .await
+                .expect("body collects");
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        })
+    }
+
+    fn get(uri: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .expect("request builds")
+    }
+
+    fn post(uri: &str, body: String) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(uri)
+            .body(axum::body::Body::from(body))
+            .expect("request builds")
+    }
+
+    #[test]
+    fn the_router_serves_every_path_the_page_calls() {
+        // The embedded page hard-codes these paths, and nothing else checks
+        // that the router agrees with it. Without this test a renamed route or
+        // a handler stubbed out to an empty response is invisible until someone
+        // clicks the button in a browser.
+        let rt = runtime();
+        let ledger = json!(sample_records()).to_string();
+
+        let (status, page) = request(&rt, get("/"));
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(
+            page.starts_with("<!DOCTYPE html>"),
+            "index must serve the page itself, not an empty body"
+        );
+
+        let (status, body) = request(&rt, get("/api/sample"));
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let records: Vec<serde_json::Value> = serde_json::from_str(&body).expect("sample is JSON");
+        assert_eq!(records.len(), 4, "sample must return the demo ledger");
+
+        let (status, body) = request(&rt, post("/api/report", ledger.clone()));
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body.contains("\"errors\":2"), "report body: {body}");
+
+        let (status, _) = request(&rt, post("/api/report", "not json".to_owned()));
+        assert_eq!(
+            status,
+            axum::http::StatusCode::BAD_REQUEST,
+            "a malformed body is the client's fault, not a 500"
+        );
+
+        let pair = json!({ "local": ledger, "facilitator": ledger }).to_string();
+        let (status, body) = request(&rt, post("/api/reconcile", pair.clone()));
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body.contains("\"matched\":3"), "diff body: {body}");
+
+        let (status, body) = request(&rt, post("/api/reconcile/html", pair));
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(
+            body.starts_with("<!DOCTYPE html>"),
+            "the diff download must be a full document"
+        );
+    }
 }

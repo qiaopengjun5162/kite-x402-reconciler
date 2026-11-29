@@ -28,6 +28,26 @@ deny:
 typos:
 	@typos
 
+# Mutation testing: break the source on purpose and require the test set to
+# notice. This is the machine version of the manual "remove the fix and watch
+# the counterexample fail" check — applied to every mutant instead of the one
+# you happened to think of.
+#
+# --all-features is mandatory: without it every mutant in the optional `web`
+# module is reported as survived only because the module is not compiled.
+JOBS ?= 8
+MUTANTS_BASE ?= origin/master
+
+mutants:
+	@cargo mutants --all-features --jobs $(JOBS)
+
+# Scope to the lines a branch changed. This is the PR gate: new code has to be
+# covered by a test that can actually fail.
+mutants-diff:
+	@mkdir -p target
+	@git diff $(MUTANTS_BASE)...HEAD > target/mutants.diff
+	@cargo mutants --all-features --in-diff target/mutants.diff
+
 # Everything a PR must pass. Run this before pushing.
 check: fmt clippy test msrv deny typos
 	@echo "all checks passed"
@@ -45,4 +65,4 @@ release: check
 	@$(MAKE) changes
 	@cargo release push --execute
 
-.PHONY: build fmt clippy test msrv deny typos check cov changes release
+.PHONY: build fmt clippy test msrv deny typos mutants mutants-diff check cov changes release

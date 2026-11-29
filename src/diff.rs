@@ -420,6 +420,63 @@ mod tests {
     }
 
     #[test]
+    fn both_input_totals_are_reported() {
+        // `local_records` / `facilitator_records` are how a reader sanity-checks
+        // that the right files were passed in. Mutation testing found that
+        // deleting either field from the constructor left every test green:
+        // nothing asserted these counts, so a report could claim 0 records next
+        // to a table full of findings.
+        let diff = reconcile(
+            &[
+                rec("0xaa", Some("1")),
+                failed("0xbb"),
+                rec("   ", Some("2")),
+            ],
+            &[rec("0xaa", Some("1"))],
+        );
+        assert_eq!(diff.local_records, 3);
+        assert_eq!(diff.facilitator_records, 1);
+    }
+
+    #[test]
+    fn skipped_totals_add_across_both_sides() {
+        // Each side contributes one failure and one unidentifiable record. If
+        // the two contributions were subtracted instead of added, a single
+        // failed export would report zero skipped settlements — the exact
+        // number a reader uses to judge how much of the ledger was ignored.
+        let diff = reconcile(
+            &[failed("0xbb"), rec("   ", Some("1"))],
+            &[failed("0xcc"), rec("  ", Some("2"))],
+        );
+        assert_eq!(diff.skipped_failed, 2);
+        assert_eq!(diff.skipped_unidentified, 2);
+    }
+
+    #[test]
+    fn a_same_chain_candidate_is_paired_before_a_cross_chain_one() {
+        // Local settled 100 on chain A. The facilitator export lists the same
+        // hash twice: one row on chain B, one on chain A with a different
+        // amount. Pairing must choose the chain-A row (an amount mismatch);
+        // choosing by "first unchecked row" would report a network mismatch and
+        // then leave the real chain-A settlement as one-sided.
+        let diff = reconcile(
+            &[on_network(rec("0xaa", Some("100")), "eip155:1")],
+            &[
+                on_network(rec("0xaa", Some("999")), "eip155:56"),
+                on_network(rec("0xaa", Some("999")), "eip155:1"),
+            ],
+        );
+        assert_eq!(diff.amount_mismatch.len(), 1);
+        assert_eq!(
+            diff.amount_mismatch[0].facilitator_amount.as_deref(),
+            Some("999")
+        );
+        assert!(diff.network_mismatch.is_empty(), "chain match must win");
+        assert_eq!(diff.only_facilitator.len(), 1);
+        assert_eq!(diff.only_facilitator[0].network, "eip155:56");
+    }
+
+    #[test]
     fn successful_record_without_a_hash_is_a_warning() {
         let diff = reconcile(&[rec("   ", Some("1"))], &[]);
         assert_eq!(diff.skipped_unidentified, 1);
