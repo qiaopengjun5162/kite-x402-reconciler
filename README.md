@@ -213,15 +213,25 @@ is included for wrapper scripts and documents the optional hints
 - [Architecture](docs/ARCHITECTURE.md)
 - [Usage](docs/USAGE.md)
 - [Testing & deployment](docs/TESTING.md)
+- [Engineering rules](AGENTS.md) · [Specs & RFCs](specs/README.md)
 - [Changelog](CHANGELOG.md)
 
 ## Quality
 
+One command runs everything CI runs — formatting, clippy, tests (including the
+optional `web` feature), MSRV 1.88 (default and `web`), the dependency audit and
+the spell check:
+
 ```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all -- --check
+make check
 ```
+
+Individual gates are available as `make fmt`, `make clippy`, `make test`,
+`make msrv`, `make deny`, `make typos`. `make cov` writes a coverage report and
+`make changes` generates release notes from conventional commits. The gates
+are defined in the [Makefile](Makefile), the dependency policy in
+[deny.toml](deny.toml), and the engineering rules in [AGENTS.md](AGENTS.md) and
+[specs/](specs/).
 
 `tests/panic_safety.rs` feeds pseudo-random bytes and adversarial-but-parseable
 ledgers through every public entry point: parsing must return `Err` rather than

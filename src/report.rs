@@ -363,7 +363,7 @@ pub fn render_summary(summary: &Summary, format: Format) -> String {
 /// single document.
 ///
 /// For JSON this is one object with `summary` and `validation` keys — NOT two
-/// concatenated JSON documents (which would be invalid JSON and unparseable).
+/// concatenated JSON documents (which would be invalid JSON and unparsable).
 /// Text and CSV keep the historic two-section layout.
 pub fn render_full_report(
     summary: &Summary,

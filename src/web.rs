@@ -75,7 +75,7 @@ async fn sample() -> Json<Vec<crate::model::SettlementRecord>> {
 }
 
 /// JSON envelope for the single-ledger endpoint. Keeps summary and validation
-/// in one object — two concatenated JSON documents would be unparseable.
+/// in one object — two concatenated JSON documents would be unparsable.
 #[derive(Serialize)]
 struct ReportPayload {
     summary: crate::reconcile::Summary,

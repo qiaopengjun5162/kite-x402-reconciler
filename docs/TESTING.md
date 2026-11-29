@@ -15,7 +15,18 @@ cargo test --test cli
 # Static checks required by the project's quality gate
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
+
+# Everything CI runs, in one command (fmt / clippy / test / MSRV / deny / typos)
+make check
 ```
+
+`make check` is the single entry point. Its targets mirror CI exactly:
+`fmt`, `clippy`, `test` (with `--all-features`), `msrv` (1.88, default and
+`web`), `deny` (cargo-deny: advisories / licenses / duplicate versions /
+sources) and `typos`. CI runs the same checks in two jobs (`quality` and
+`supply-chain`), so a gate that passes locally cannot be skipped in a PR.
+`make cov` writes `coverage/lcov.info`; `make changes` generates release notes
+from conventional commits via git-cliff without rewriting `CHANGELOG.md`.
 
 ## Coverage scenarios
 

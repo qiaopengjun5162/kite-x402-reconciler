@@ -25,8 +25,26 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Test with web feature
+        run: cargo test --locked --all-features
       - name: Build release
         run: cargo build --release --locked
+
+  supply-chain:
+    name: deny / typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@typos
+      # deny.toml sets all-features = true, so the optional web dependency
+      # tree is audited too without a CLI flag.
+      - name: Dependency audit (advisories, licenses, sources)
+        run: cargo deny check
+      - name: Spell check
+        run: typos
 
   msrv:
     name: MSRV 1.88 check

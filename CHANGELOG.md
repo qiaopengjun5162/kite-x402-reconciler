@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Engineering gates, inspired by Tyr Chen's `rust-lib-template`: a `Makefile`
+  with one `make check` entry point for every check CI runs (fmt, clippy,
+  tests including the `web` feature, MSRV 1.88 for both feature sets,
+  cargo-deny and typos); `deny.toml` for machine-verifiable supply-chain policy
+  (advisories, SPDX allowlist, duplicate versions, source allowlist);
+  `_typos.toml`; a `cliff.toml` that generates release notes from conventional
+  commits via `make changes` without rewriting the hand-curated CHANGELOG;
+  `AGENTS.md` engineering discipline and `specs/` with RFC 0001 recording the
+  decision. CI gains a `supply-chain` job and tests the `web` feature. This
+  adds no runtime dependency, changes no public API and leaves the six-dependency
+  default build untouched.
+
 - `report` (and every other rendering command) accepts `--format html`, which
   writes one self-contained HTML5 document: inlined CSS, no JavaScript and no
   external resources, so the report can be opened by double-clicking it with

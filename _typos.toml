@@ -1,0 +1,6 @@
+[default.extend-words]
+# Add project-specific words that a spell checker would otherwise flag here,
+# never by weakening the checker globally.
+
+[files]
+extend-exclude = ["CHANGELOG.md", "target/"]

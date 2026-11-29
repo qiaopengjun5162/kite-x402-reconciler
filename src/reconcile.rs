@@ -19,7 +19,7 @@ pub struct Totals {
     pub failed: usize,
     /// Sum of successfully settled amounts, in atomic units.
     pub amount_atomic: u128,
-    /// Number of records whose amount was missing or unparseable.
+    /// Number of records whose amount was missing or unparsable.
     pub amount_unavailable: usize,
     /// Number of successful amounts dropped because the running total would
     /// exceed `u128::MAX`. Non-zero means `amount_atomic` could not stay exact.
@@ -317,7 +317,7 @@ mod tests {
     fn every_breakdown_partitions_the_total() {
         // One ledger that exercises every bucket at once: a payer written two
         // ways, a padded network, a second chain, a failed (uncounted) amount,
-        // an unparseable amount and an unparseable day.
+        // an unparsable amount and an unparsable day.
         let records = vec![
             rec(
                 "eip155:2424",

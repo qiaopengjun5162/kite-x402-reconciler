@@ -1,0 +1,48 @@
+# cargo-deny policy: machine-verifiable supply chain for a tool whose pitch is
+# "six dependencies, single binary, offline". Adapted from Tyr Chen's
+# rust-lib-template, trimmed to what this project actually needs.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "warn"
+# RUSTSEC-2026-0543: chrono is unmaintained (all versions). We use only two
+# stable APIs (RFC3339 parse + UTC date formatting) in two modules. Migrating
+# to jiff is the right long-term fix but changes the dependency set and the
+# release binary, so it is intentionally deferred to its own change rather
+# than smuggled into an engineering-gates commit. Tracked in specs/rfcs/0001.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono used only for RFC3339 parse + UTC date format; migration to jiff planned as a separate dependency change" },
+]
+
+[licenses]
+# The crate itself is Apache-2.0; these are the SPDX identifiers permitted in
+# the dependency tree. Keep the list explicit so a new license is a conscious
+# decision, not an accident.
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "Zlib",
+  "CC0-1.0",
+  "MPL-2.0",
+  "OpenSSL",
+  "BSL-1.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
