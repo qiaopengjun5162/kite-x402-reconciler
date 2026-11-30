@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Audit policy as a versioned artifact** (`--policy`, `policy show`,
+  `policy check`). Which chains are in scope, how serious each finding is, and
+  what counts as clean for an unattended run are now one committed JSON document
+  instead of a flag typed at each call site. `networks` is a CAIP-2 allowlist
+  (a settlement elsewhere becomes `network-not-allowed`), `rules` retunes any
+  issue code to `error` / `warning` / `off`, and `gate.fail_on` supplies the
+  default threshold. `--fail-on` may tighten that threshold; a flag that would
+  relax it exits `2` and does not run. The policy is content-addressed:
+  `policy show` prints its canonical form plus a `sha256:` digest, and every
+  JSON/text/HTML report records the digest it was judged under, so an audit can
+  be reproduced. Loading is deliberately static (one document, compile-time
+  facts only); the cross-artifact preview lives in `policy check --input`, which
+  reports how many findings a rule silences and exits `3` when a ledger fails
+  the policy's own gate. Unknown codes and keys are load errors rather than
+  silently ignored rules. Adds `sha2` (seventh direct dependency) and records
+  the decision in RFC 0003.
+
 - Mutation testing as a quality gate (`make mutants`, `make mutants-diff`,
   `cargo-mutants` in CI on PRs and weekly). Mutation testing deliberately breaks
   the source and requires the test set to notice, which is the only mechanical
@@ -29,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   commits via `make changes` without rewriting the hand-curated CHANGELOG;
   `AGENTS.md` engineering discipline and `specs/` with RFC 0001 recording the
   decision. CI gains a `supply-chain` job and tests the `web` feature. This
-  adds no runtime dependency, changes no public API and leaves the six-dependency
+  adds no runtime dependency of its own, changes no public API and leaves the
   default build untouched.
 
 - `report` (and every other rendering command) accepts `--format html`, which
@@ -51,8 +68,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   external CSS/JS/fonts. Every endpoint runs the same library functions as the
   CLI — no validation or money logic is duplicated — and browser-side values
   are rendered with `textContent` rather than `innerHTML`. The feature is off
-  by default: a normal build still has six dependencies and one binary, and
+  by default: a normal build still has seven dependencies and one binary, and
   the default `cargo test` builds nothing web-related.
+
+- No behavior change: added a panic-safety and consistency test over
+  pseudo-random ledgers. It asserts that adversarial bytes become decode errors
+  rather than panics (a cron job should see exit `1`, not `101`), that swapping
+  the two sides of `reconcile` only mirrors the one-sided findings, and that
+  every identifiable record on a side lands in exactly one bucket
+  (`matched` / amount mismatch / network mismatch / one-sided). 300k seeded
+  iterations pass; the CI default is a 2k smoke run, and
+  `PANIC_SAFETY_ITERATIONS` raises it.
+
+### Changed
+
+- `--fail-on` no longer defaults to `none` unconditionally: when a policy is
+  supplied it defaults to that policy's `gate.fail_on`, and an explicit flag may
+  only raise it. A caller that passed both a policy and a weaker flag now exits
+  `2` instead of quietly overriding the reviewed threshold. Without a policy the
+  behaviour is unchanged. `ValidationReport` and `LedgerDiff` gain an optional
+  `policy` provenance field (serialized only when set), which is additive for
+  readers of the JSON output.
 
 ### Fixed
 
@@ -66,17 +102,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   omitted the value (`""`) were reported as a replay of each other. Opaque
   nonces keep their case, because only hex identifiers have a case-insensitive
   spelling and folding them would invent replays.
-
-### Changed
-
-- No behavior change: added a panic-safety and consistency test over
-  pseudo-random ledgers. It asserts that adversarial bytes become decode errors
-  rather than panics (a cron job should see exit `1`, not `101`), that swapping
-  the two sides of `reconcile` only mirrors the one-sided findings, and that
-  every identifiable record on a side lands in exactly one bucket
-  (`matched` / amount mismatch / network mismatch / one-sided). 300k seeded
-  iterations pass; the CI default is a 2k smoke run, and
-  `PANIC_SAFETY_ITERATIONS` raises it.
 
 ## [0.2.4] - 2026-11-25
 

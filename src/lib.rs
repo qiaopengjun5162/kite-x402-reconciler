@@ -10,6 +10,7 @@ pub mod errors;
 pub mod gate;
 pub mod ingest;
 pub mod model;
+pub mod policy;
 pub mod reconcile;
 pub mod report;
 pub mod validate;

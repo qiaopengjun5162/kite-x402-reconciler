@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "networks": ["eip155:2424"],
+  "rules": {
+    "invalid-transaction": "error"
+  },
+  "gate": {
+    "fail_on": "error"
+  }
+}

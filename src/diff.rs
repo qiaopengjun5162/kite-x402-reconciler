@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::model::{normalize_hash, SettlementRecord};
+use crate::policy::PolicyProvenance;
 
 /// A settlement that exists on only one side of the comparison.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,6 +106,13 @@ pub struct LedgerDiff {
     pub skipped_failed: usize,
     /// Successful records skipped because they carried no transaction hash.
     pub skipped_unidentified: usize,
+    /// Policy this comparison was gated under, when one was supplied.
+    ///
+    /// A policy does not retune these findings — a difference between two
+    /// ledgers is structural, not a matter of taste — but the artifact still
+    /// records which reviewed gate decided the run, so "clean" has a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyProvenance>,
 }
 
 impl LedgerDiff {
@@ -129,6 +137,13 @@ impl LedgerDiff {
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.errors() == 0 && self.warnings() == 0
+    }
+
+    /// Attach the policy whose gate judged this comparison.
+    #[must_use]
+    pub fn with_policy(mut self, policy: Option<PolicyProvenance>) -> Self {
+        self.policy = policy;
+        self
     }
 }
 

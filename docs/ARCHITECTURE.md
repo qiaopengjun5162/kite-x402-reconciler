@@ -11,6 +11,7 @@ src/lib.rs         public library API + sample_records()
   ├─ validate.rs   per-record rules + cross-record duplicate/replay detection
   ├─ reconcile.rs  aggregate by network/payer/day with exact u128 arithmetic
   ├─ diff.rs       local-vs-facilitator pairing; four discrepancy kinds
+  ├─ policy.rs     audit policy artifact: canonical form, sha256 identity, severity/net allowlist
   ├─ gate.rs       --fail-on threshold -> process exit status
   ├─ report.rs     render ValidationReport / Summary / diff / records as text|json|csv|html
   └─ web.rs        [feature = "web"] local-only axum shell + embedded HTML page
@@ -28,10 +29,21 @@ file / stdin ──ingest::parse_records──> Vec<SettlementRecord>
              validate::validate_all   reconcile::summarize      report::render_records
                     │                       │
               ValidationReport          Summary
+                    │                       │
+     policy::evaluate(policy, records)      │   (allowlist + severity overrides
+                    │                       │    + provenance, when a policy is given)
                     └────────report.rs render text|json|csv|html─────┘
                                        │
                               gate.rs --fail-on -> exit 0/1/2/3
 ```
+
+Policy is applied *after* validation, never inside it: `validate_all` stays the
+one place that decides what a finding is, and `policy::apply` is the one place
+that decides what a finding is worth. Severity counters are recomputed through
+`ValidationReport::from_issues`, so a suppressed finding cannot leave a stale
+count behind. `policy::evaluate` is the single entry point every command uses,
+which is why a report cannot carry findings from one policy and a digest from
+another.
 
 Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
 `LedgerDiff` rendered by the same `report.rs` and gated by the same `gate.rs`.
@@ -48,9 +60,11 @@ Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
    the money path. `format_atomic(value, decimals)` converts to a human string
    with string padding only when display is needed.
 
-3. **CAIP-2, not an allowlist.** Network validation checks the `namespace:reference`
-   shape instead of hard-coding chain IDs, so new Kite networks work without a
-   code change.
+3. **CAIP-2 by default, allowlist by policy.** Network validation checks the
+   `namespace:reference` shape instead of hard-coding chain IDs, so new Kite
+   networks work without a code change. An operator who needs a closed set
+   states it in a policy's `networks` list; that is a reviewed artifact, not a
+   compiled-in constant that expires.
 
 4. **Detecting replay.** A transaction hash should appear once (duplicate =
    error). A `(payer, nonce)` pair should appear once (reused nonce = error);
@@ -60,7 +74,7 @@ Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
    caches. `cargo test --offline` works after the first fetch.
 
 6. **Optional, local-only web shell.** `web.rs` is behind the non-default `web`
-   feature, so the normal CLI keeps its six dependencies and single binary.
+   feature, so the normal CLI keeps its seven dependencies and single binary.
    When enabled it binds `127.0.0.1` only (no `--host` flag, no auth, no CORS)
    and embeds its page at compile time. This keeps the browser view a
    convenience layer, never a new deployment surface.
@@ -68,7 +82,10 @@ Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
 ## Extension points
 
 - Add a new validation rule: add a check in `validate::validate_all` plus a
-  stable `code` string and a unit test.
+  stable `code` string, add that code to `validate::KNOWN_CODES`, and add a unit
+  test. Forgetting the registry entry is caught by
+  `the_known_code_registry_is_exactly_what_the_validator_emits` — a code a
+  policy cannot name is a code nobody can retune.
 - Add a new grouping: add a `BTreeMap` to `Summary` and fill it in `summarize`.
 - Add an input format: extend `ingest::parse_records`.
 - Add an output format: extend `report::Format` and the render functions.

@@ -1,0 +1,798 @@
+//! Audit policy as a reviewable artifact.
+//!
+//! The question "is this ledger clean?" has two halves. The structural half —
+//! is the hash well formed, does the nonce repeat, do the two ledgers agree —
+//! is code. The judgement half — which chains are in scope, how serious each
+//! finding is, what counts as clean enough to let an unattended run pass — is
+//! *platform will*, and it changes for reasons that have nothing to do with
+//! the validator: a new chain goes live, an auditor decides a short/mock hash
+//! is acceptable in staging but not in production.
+//!
+//! Keeping that will in a shell wrapper or a per-invocation `--fail-on` means
+//! the same ledger can be judged two ways with nothing in the repository
+//! recording the looser rule, and a reviewer cannot see what was in force.
+//! This module makes it a single JSON document under version control with an
+//! identity derived from its content:
+//!
+//! - **One source of truth.** `networks`, `rules` and `gate` live in the file,
+//!   not in flags or environment variables. `--fail-on` may tighten a reviewed
+//!   threshold, never relax it (see [`FailOn::resolve`]).
+//! - **Static load, no ambient state.** [`Policy::load`] reads exactly one
+//!   document and checks it against compile-time facts (the issue-code
+//!   registry, the CAIP-2 grammar). It never reads the clock, the network, or
+//!   another file, so a policy that loads before a deploy also loads on a
+//!   running instance.
+//! - **Content-addressed.** [`Policy::digest`] hashes the *canonical* form, so
+//!   re-indenting the file or reordering its keys does not change the identity
+//!   — only a change of meaning does. Every report records the digest it was
+//!   judged under ([`PolicyProvenance`]).
+//! - **No silent typos.** A rule naming an unknown issue code is an error at
+//!   load time. A rule that quietly never fires is worse than no rule: the
+//!   operator believes a check is being enforced.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::gate::FailOn;
+use crate::model::{NetworkId, SettlementRecord};
+use crate::validate::{
+    validate_all, Issue, Severity, ValidationReport, KNOWN_CODES, NETWORK_NOT_ALLOWED,
+};
+
+/// Schema version this build understands.
+///
+/// A policy written for another version is refused rather than partially
+/// applied: silently ignoring a field this build does not know would be the
+/// same failure mode as a rule whose code is misspelled.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// What a policy says about one issue code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rule {
+    /// Promote (or keep) the finding as an error.
+    Error,
+    /// Demote (or keep) the finding as a warning.
+    Warning,
+    /// Suppress the finding entirely.
+    Off,
+}
+
+/// The gate a policy asks unattended runs to use by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// Threshold applied when the command line does not ask for a stricter one.
+    #[serde(default)]
+    pub fail_on: FailOn,
+}
+
+/// One reviewable audit policy.
+///
+/// Deserialization is strict (`deny_unknown_fields`): a misspelled key is a
+/// load error, because the alternative — a policy that looks like it changes
+/// something and does not — is the failure this type exists to prevent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    /// Schema version; must equal [`SCHEMA_VERSION`].
+    pub version: u32,
+    /// CAIP-2 networks in scope. Empty means "any network of valid shape",
+    /// which is the behaviour of a run without a policy.
+    #[serde(default)]
+    pub networks: Vec<String>,
+    /// Per-issue-code severity overrides, keyed by the code the report prints.
+    #[serde(default)]
+    pub rules: BTreeMap<String, Rule>,
+    /// Default gate for unattended runs.
+    #[serde(default)]
+    pub gate: Gate,
+}
+
+impl Policy {
+    /// Parse and check a policy document.
+    pub fn parse(text: &str) -> Result<Self> {
+        let policy: Self = serde_json::from_str(text).context("invalid policy JSON")?;
+        policy.check()?;
+        Ok(policy)
+    }
+
+    /// Read and check a policy file.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read policy {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("invalid policy {}", path.display()))
+    }
+
+    /// Static, single-document checks.
+    ///
+    /// Everything here is a fact this build already knows, so the check is
+    /// deterministic and cannot fail for an environmental reason. Cross-artifact
+    /// checks (does this policy cover the networks in today's ledger?) live in
+    /// [`PolicyCheck`], which is a pre-flight tool and is never on the load path.
+    pub fn check(&self) -> Result<()> {
+        if self.version != SCHEMA_VERSION {
+            bail!(
+                "unsupported policy version {} (this build understands {})",
+                self.version,
+                SCHEMA_VERSION
+            );
+        }
+
+        for code in self.rules.keys() {
+            if !KNOWN_CODES.contains(&code.as_str()) {
+                bail!(
+                    "unknown issue code {code:?} in rules; known codes: {}",
+                    KNOWN_CODES.join(", ")
+                );
+            }
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        for network in &self.networks {
+            // Normalizing on load would hide a typo in the artifact; the file
+            // is meant to be the exact reviewed text, so ask for the canonical
+            // spelling instead of quietly rewriting it.
+            if network.trim() != network {
+                bail!(
+                    "network {network:?} has surrounding whitespace; write it as {:?}",
+                    network.trim()
+                );
+            }
+            if !NetworkId::new(network.as_str()).is_valid() {
+                bail!("network {network:?} is not a CAIP-2 identifier (e.g. \"eip155:2424\")");
+            }
+            if !seen.insert(network.as_str()) {
+                bail!("network {network:?} is listed more than once");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The document this build actually acts on: defaults filled in, key order
+    /// fixed, whitespace gone.
+    ///
+    /// Same idea as canonical JSON in any config pipeline — what a reviewer
+    /// compares is the meaning, not the formatting.
+    #[must_use]
+    pub fn canonical_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("a policy always serializes")
+    }
+
+    fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a policy always serializes")
+    }
+
+    /// Content address of this policy, as `sha256:<hex>`.
+    ///
+    /// Taken over the canonical bytes, so the identity changes only when the
+    /// meaning changes. It is not an authentication mechanism: it names the
+    /// rules a report was judged under, which is what makes an audit
+    /// reproducible.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.canonical_bytes());
+        format!("sha256:{}", hex(&hasher.finalize()))
+    }
+
+    /// True when `network` (already trimmed) is in scope. An empty allowlist
+    /// means every valid network is.
+    #[must_use]
+    pub fn allows_network(&self, network: &str) -> bool {
+        self.networks.is_empty() || self.networks.iter().any(|allowed| allowed == network)
+    }
+
+    /// The rule for `code`, if the policy overrides it.
+    #[must_use]
+    pub fn rule_for(&self, code: &str) -> Option<Rule> {
+        self.rules.get(code).copied()
+    }
+
+    /// Apply this policy to an already-validated report.
+    ///
+    /// Three things happen, in this order:
+    ///
+    /// 1. settlements whose network is outside the allowlist gain a
+    ///    [`NETWORK_NOT_ALLOWED`] error — added before overrides so the policy
+    ///    can retune that code like any other;
+    /// 2. every finding is promoted, demoted or suppressed per `rules`;
+    /// 3. severity counters are recomputed from the surviving findings, through
+    ///    the same constructor the validator uses, so the counts can never
+    ///    disagree with the list.
+    #[must_use]
+    pub fn apply(
+        &self,
+        records: &[SettlementRecord],
+        report: ValidationReport,
+    ) -> ValidationReport {
+        let checked = report.checked;
+        let provenance = report.policy;
+        let mut issues = report.issues;
+
+        if !self.networks.is_empty() {
+            for (index, record) in records.iter().enumerate() {
+                let network = record.network_id();
+                // A malformed network is already an `invalid-network` error;
+                // membership in a list of valid identifiers is not a question
+                // that can be asked of it.
+                if !network.is_valid() || self.allows_network(network.as_str()) {
+                    continue;
+                }
+                issues.push(Issue {
+                    index,
+                    code: NETWORK_NOT_ALLOWED,
+                    severity: Severity::Error,
+                    message: format!("network {network} is not in the policy allowlist"),
+                });
+            }
+            // Stable sort by record index: the findings stay in ledger order,
+            // and an added finding lands next to the record it belongs to.
+            issues.sort_by_key(|issue| issue.index);
+        }
+
+        let issues = issues
+            .into_iter()
+            .filter_map(|mut issue| match self.rule_for(issue.code) {
+                Some(Rule::Off) => None,
+                Some(Rule::Error) => {
+                    issue.severity = Severity::Error;
+                    Some(issue)
+                }
+                Some(Rule::Warning) => {
+                    issue.severity = Severity::Warning;
+                    Some(issue)
+                }
+                None => Some(issue),
+            })
+            .collect();
+
+        ValidationReport::from_issues(checked, issues).with_policy(provenance)
+    }
+
+    /// The identity block a report carries for this policy.
+    #[must_use]
+    pub fn provenance(&self, source: Option<&Path>, gate: FailOn) -> PolicyProvenance {
+        PolicyProvenance {
+            digest: self.digest(),
+            gate,
+            source: source.map(|path| path.display().to_string()),
+        }
+    }
+}
+
+/// Which policy judged an artifact, and with what gate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PolicyProvenance {
+    /// Content address of the policy document.
+    pub digest: String,
+    /// Effective threshold for this run (policy value, possibly tightened on
+    /// the command line).
+    pub gate: FailOn,
+    /// File the policy was read from, when it came from one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// Validate a ledger under an optional policy.
+///
+/// Every command funnels through here so a report can never carry findings
+/// from one policy and a digest from another — the two are attached in the same
+/// function that computes them.
+#[must_use]
+pub fn evaluate(
+    policy: Option<&Policy>,
+    records: &[SettlementRecord],
+    gate: FailOn,
+    source: Option<&Path>,
+) -> ValidationReport {
+    let report = validate_all(records);
+    match policy {
+        Some(policy) => policy
+            .apply(records, report)
+            .with_policy(Some(policy.provenance(source, gate))),
+        None => report,
+    }
+}
+
+/// What a policy would do to a real ledger, before it is committed.
+///
+/// This is the pre-flight half of the policy lifecycle: [`Policy::load`] proves
+/// the document is well formed, and this proves it does not silently swallow
+/// the findings an operator is relying on. It is deliberately *not* part of the
+/// load path — it needs a second artifact (the ledger) and must never be able to
+/// stop a running instance from starting.
+#[derive(Clone, Debug, Serialize)]
+pub struct PolicyCheck {
+    /// Content address of the policy under test.
+    pub digest: String,
+    /// Gate the policy asks for.
+    pub gate: FailOn,
+    /// Records in the ledger the preview ran against.
+    pub checked: usize,
+    /// Findings without the policy.
+    pub without_policy: Counts,
+    /// Findings with the policy applied.
+    pub with_policy: Counts,
+    /// Findings the policy suppresses outright, by count.
+    pub silenced: usize,
+    /// True when the ledger would fail the policy's own gate.
+    pub fails_gate: bool,
+}
+
+/// Error and warning counts, for [`PolicyCheck`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    /// Error-severity findings.
+    pub errors: usize,
+    /// Warning-severity findings.
+    pub warnings: usize,
+}
+
+impl Counts {
+    fn of(report: &ValidationReport) -> Self {
+        Self {
+            errors: report.errors,
+            warnings: report.warnings,
+        }
+    }
+}
+
+impl PolicyCheck {
+    /// Preview `policy` against `records`.
+    #[must_use]
+    pub fn new(policy: &Policy, records: &[SettlementRecord], gate: FailOn) -> Self {
+        let plain = validate_all(records);
+        let judged = policy.apply(records, plain.clone());
+        // Count actual suppressions rather than a net difference: a policy that
+        // silences one finding and adds another nets to zero but is not a
+        // no-op, and the operator needs to see the first number.
+        let silenced = plain
+            .issues
+            .iter()
+            .filter(|issue| policy.rule_for(issue.code) == Some(Rule::Off))
+            .count();
+        Self {
+            digest: policy.digest(),
+            gate,
+            checked: plain.checked,
+            without_policy: Counts::of(&plain),
+            with_policy: Counts::of(&judged),
+            silenced,
+            fails_gate: gate.violated(&judged),
+        }
+    }
+
+    /// Human-readable preview.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        format!(
+            "policy    {}\ngate      {}\nledger    {} record(s)\n\
+             without   {} error(s), {} warning(s)\nwith      {} error(s), {} warning(s) ({} silenced)\n\
+             verdict   {}\n",
+            self.digest,
+            self.gate.as_str(),
+            self.checked,
+            self.without_policy.errors,
+            self.without_policy.warnings,
+            self.with_policy.errors,
+            self.with_policy.warnings,
+            self.silenced,
+            if self.fails_gate {
+                "dirty under this policy"
+            } else {
+                "clean under this policy"
+            }
+        )
+    }
+}
+
+/// Lowercase hex, for a digest the operator can compare with `sha256sum`.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    out
+}
+
+/// Path plus canonical form, for the `policy show` human header.
+#[must_use]
+pub fn describe(policy: &Policy, source: Option<&Path>) -> String {
+    let mut line = format!("policy {}", policy.digest());
+    if let Some(source) = source {
+        line.push_str(&format!("  ({})", source.display()));
+    }
+    line.push('\n');
+    line.push_str(&policy.canonical_json());
+    line.push('\n');
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::validate_all;
+
+    /// A policy that only states its schema version: every list empty, gate
+    /// `none` — the same judgement as a run without a policy.
+    const MINIMAL: &str = r#"{"version": 1}"#;
+
+    fn parse(text: &str) -> Policy {
+        Policy::parse(text).expect("policy should parse")
+    }
+
+    fn tx(seed: char) -> String {
+        format!("0x{}", seed.to_string().repeat(64))
+    }
+
+    /// A clean settlement, built through the wire shape so the test does not
+    /// drift from the facilitator's field names.
+    fn record(transaction: &str, network: &str) -> SettlementRecord {
+        serde_json::from_str(&format!(
+            r#"{{"success":true,"transaction":"{transaction}","network":"{network}"}}"#
+        ))
+        .expect("record fixture is valid")
+    }
+
+    fn judged(policy: &Policy, records: &[SettlementRecord]) -> ValidationReport {
+        policy.apply(records, validate_all(records))
+    }
+
+    #[test]
+    fn parse_fills_every_default() {
+        let policy = parse(MINIMAL);
+        assert_eq!(policy.version, SCHEMA_VERSION);
+        assert!(policy.networks.is_empty());
+        assert!(policy.rules.is_empty());
+        assert_eq!(policy.gate.fail_on, FailOn::None);
+        // The canonical form shows the defaults, so a reviewer sees the rule
+        // that is actually in force rather than the one that was typed.
+        let canonical = policy.canonical_json();
+        assert!(canonical.contains("\"networks\": []"), "{canonical}");
+        assert!(canonical.contains("\"fail_on\": \"none\""), "{canonical}");
+    }
+
+    #[test]
+    fn digest_ignores_formatting_and_tracks_meaning() {
+        let compact = parse(
+            r#"{"version":1,"networks":["eip155:2424"],"rules":{"zero-amount":"off"},"gate":{"fail_on":"warning"}}"#,
+        );
+        let verbose = parse(
+            r#"
+            {
+              "gate": { "fail_on": "warning" },
+              "rules": { "zero-amount": "off" },
+              "networks": ["eip155:2424"],
+              "version": 1
+            }
+            "#,
+        );
+        assert_eq!(
+            compact.digest(),
+            verbose.digest(),
+            "key order and whitespace are not part of the meaning"
+        );
+
+        let retuned = parse(
+            r#"{"version":1,"networks":["eip155:2424"],"rules":{"zero-amount":"error"},"gate":{"fail_on":"warning"}}"#,
+        );
+        assert_ne!(compact.digest(), retuned.digest());
+    }
+
+    #[test]
+    fn digest_is_a_sha256_of_the_canonical_form() {
+        // Pinned so an accidental change to the canonical form — a new default
+        // field, a renamed key — cannot silently re-identify every policy that
+        // is already recorded in past reports. The value is reproducible
+        // outside this crate:
+        //
+        //   printf '%s' '{"version":1,"networks":["eip155:2424"],"rules":{},"gate":{"fail_on":"none"}}' \
+        //     | shasum -a 256
+        let policy = parse(r#"{"version":1,"networks":["eip155:2424"]}"#);
+        assert_eq!(
+            policy.digest(),
+            "sha256:ffa45968de64e08a1d38b497df521934983153c3a5ca2ed58485d1a218034aab"
+        );
+        assert_eq!(policy.digest().len(), "sha256:".len() + 64);
+        assert!(policy
+            .digest()
+            .trim_start_matches("sha256:")
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn unknown_rule_codes_are_rejected_instead_of_ignored() {
+        // A rule that never fires is worse than no rule: the operator believes
+        // the check is being enforced. The typo must be an error at load time.
+        let err = Policy::parse(r#"{"version":1,"rules":{"zero-amounts":"off"}}"#)
+            .expect_err("an unknown code must not load");
+        let text = format!("{err:#}");
+        assert!(text.contains("zero-amounts"), "{text}");
+        assert!(text.contains("known codes"), "{text}");
+        assert!(text.contains("zero-amount"), "{text}");
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        // `deny_unknown_fields` is what keeps a policy from looking like it
+        // changes something while the tool ignores it.
+        let top = Policy::parse(r#"{"version":1,"network":["eip155:1"]}"#).unwrap_err();
+        assert!(format!("{top:#}").contains("unknown field"), "{top:#}");
+
+        let gate =
+            Policy::parse(r#"{"version":1,"gate":{"fail_on":"error","strict":true}}"#).unwrap_err();
+        assert!(format!("{gate:#}").contains("unknown field"), "{gate:#}");
+    }
+
+    #[test]
+    fn version_must_match_the_build() {
+        let err = Policy::parse(r#"{"version":2}"#).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("unsupported policy version 2"),
+            "{err:#}"
+        );
+
+        let missing = Policy::parse(r#"{"networks":[]}"#).unwrap_err();
+        assert!(format!("{missing:#}").contains("version"), "{missing:#}");
+    }
+
+    #[test]
+    fn gate_values_are_the_cli_words() {
+        let policy = parse(r#"{"version":1,"gate":{"fail_on":"warning"}}"#);
+        assert_eq!(policy.gate.fail_on, FailOn::Warning);
+
+        let err = Policy::parse(r#"{"version":1,"gate":{"fail_on":"warn"}}"#).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("none, error, warning"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn network_entries_must_be_canonical_and_unique() {
+        let padded = Policy::parse(r#"{"version":1,"networks":[" eip155:2424"]}"#).unwrap_err();
+        assert!(
+            format!("{padded:#}").contains("surrounding whitespace"),
+            "{padded:#}"
+        );
+
+        let malformed = Policy::parse(r#"{"version":1,"networks":["not-caip2"]}"#).unwrap_err();
+        assert!(
+            format!("{malformed:#}").contains("not a CAIP-2 identifier"),
+            "{malformed:#}"
+        );
+
+        let twice =
+            Policy::parse(r#"{"version":1,"networks":["eip155:2424","eip155:2424"]}"#).unwrap_err();
+        assert!(format!("{twice:#}").contains("more than once"), "{twice:#}");
+    }
+
+    #[test]
+    fn rules_suppress_findings_and_recount() {
+        let records = crate::sample_records();
+        let plain = validate_all(&records);
+        assert_eq!((plain.errors, plain.warnings), (2, 0));
+
+        let policy = parse(r#"{"version":1,"rules":{"duplicate-transaction":"off"}}"#);
+        let report = judged(&policy, &records);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "duplicate-transaction"),
+            "an `off` rule must remove the finding"
+        );
+        assert_eq!(report.issues.len(), 1, "the replayed nonce still fires");
+        assert_eq!((report.errors, report.warnings), (1, 0));
+        assert_eq!(report.checked, 4, "suppression does not skip records");
+    }
+
+    #[test]
+    fn rules_promote_and_demote() {
+        let mut with_reason = record(&tx('a'), "eip155:2424");
+        with_reason.error_reason = Some("leftover".into());
+        let plain = validate_all(&[with_reason.clone()]);
+        assert_eq!((plain.errors, plain.warnings), (0, 1));
+
+        let promoted = parse(r#"{"version":1,"rules":{"success-with-reason":"error"}}"#)
+            .apply(&[with_reason.clone()], plain.clone());
+        assert_eq!((promoted.errors, promoted.warnings), (1, 0));
+
+        let demoted = parse(r#"{"version":1,"rules":{"success-with-reason":"warning"}}"#)
+            .apply(&[with_reason], plain);
+        assert_eq!((demoted.errors, demoted.warnings), (0, 1));
+
+        let bad_network = record(&tx('b'), "not-caip2");
+        let plain = validate_all(std::slice::from_ref(&bad_network));
+        assert_eq!((plain.errors, plain.warnings), (1, 0));
+        let relaxed = parse(r#"{"version":1,"rules":{"invalid-network":"warning"}}"#)
+            .apply(&[bad_network], plain);
+        assert_eq!((relaxed.errors, relaxed.warnings), (0, 1));
+    }
+
+    #[test]
+    fn the_allowlist_flags_out_of_scope_settlements() {
+        let records = vec![record(&tx('a'), "eip155:2424")];
+        let policy = parse(r#"{"version":1,"networks":["eip155:1"]}"#);
+        let report = judged(&policy, &records);
+
+        assert_eq!(report.errors, 1);
+        let issue = report.issues.first().expect("one finding");
+        assert_eq!(issue.code, NETWORK_NOT_ALLOWED);
+        assert_eq!(issue.index, 0);
+        assert!(issue.message.contains("eip155:2424"), "{}", issue.message);
+
+        // The new code is retunable like any other, so a deliberately
+        // permissive staging policy can still record what it ignored.
+        let silenced =
+            parse(r#"{"version":1,"networks":["eip155:1"],"rules":{"network-not-allowed":"off"}}"#);
+        assert_eq!(silenced.apply(&records, validate_all(&records)).errors, 0);
+    }
+
+    #[test]
+    fn an_empty_allowlist_means_any_valid_network() {
+        let records = vec![record(&tx('a'), "eip155:9999")];
+        let report = judged(&parse(MINIMAL), &records);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn a_malformed_network_is_not_double_reported() {
+        let records = vec![record(&tx('a'), "not-caip2")];
+        let report = judged(&parse(r#"{"version":1,"networks":["eip155:1"]}"#), &records);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "invalid-network"),
+            "the shape error is the useful one"
+        );
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|issue| issue.code == NETWORK_NOT_ALLOWED),
+            "membership cannot be decided for a network that is not CAIP-2"
+        );
+    }
+
+    #[test]
+    fn added_findings_land_next_to_their_record_in_stable_order() {
+        let mut first = record(&tx('a'), "eip155:2424");
+        first.amount = Some("0".into()); // zero-amount warning, index 0
+        let second = record(&tx('b'), "eip155:2424"); // out of scope, index 1
+        let policy = parse(r#"{"version":1,"networks":["eip155:1"]}"#);
+        let report = judged(&policy, &[first, second]);
+
+        let codes: Vec<_> = report.issues.iter().map(|issue| issue.code).collect();
+        assert_eq!(
+            codes,
+            vec!["zero-amount", NETWORK_NOT_ALLOWED, NETWORK_NOT_ALLOWED],
+            "existing findings keep their place; additions sort into ledger order"
+        );
+        assert_eq!(
+            report
+                .issues
+                .iter()
+                .map(|issue| issue.index)
+                .collect::<Vec<_>>(),
+            vec![0, 0, 1]
+        );
+    }
+
+    #[test]
+    fn evaluate_records_which_policy_judged_the_ledger() {
+        let policy = parse(r#"{"version":1,"gate":{"fail_on":"warning"}}"#);
+        let records = crate::sample_records();
+        let report = evaluate(
+            Some(&policy),
+            &records,
+            FailOn::Warning,
+            Some(Path::new("policy.json")),
+        );
+
+        let provenance = report.policy.expect("a policy run records its identity");
+        assert_eq!(provenance.digest, policy.digest());
+        assert_eq!(provenance.gate, FailOn::Warning);
+        assert_eq!(provenance.source.as_deref(), Some("policy.json"));
+        assert_eq!(report.checked, records.len());
+
+        let without = evaluate(None, &records, FailOn::None, None);
+        assert!(without.policy.is_none(), "no policy, no identity to record");
+        assert_eq!(without.errors, 2, "default severities are unchanged");
+    }
+
+    #[test]
+    fn provenance_serializes_the_gate_as_the_cli_word() {
+        let provenance = PolicyProvenance {
+            digest: "sha256:abc".into(),
+            gate: FailOn::Error,
+            source: None,
+        };
+        let json = serde_json::to_string(&provenance).unwrap();
+        assert!(json.contains("\"gate\":\"error\""), "{json}");
+        assert!(
+            !json.contains("source"),
+            "an in-process policy has no path to name: {json}"
+        );
+    }
+
+    #[test]
+    fn check_previews_what_the_policy_hides() {
+        let policy = parse(
+            r#"{"version":1,"rules":{"duplicate-transaction":"off"},"gate":{"fail_on":"error"}}"#,
+        );
+        let records = crate::sample_records();
+        let check = PolicyCheck::new(&policy, &records, policy.gate.fail_on);
+
+        assert_eq!(check.checked, 4);
+        assert_eq!(
+            check.without_policy,
+            Counts {
+                errors: 2,
+                warnings: 0
+            }
+        );
+        assert_eq!(
+            check.with_policy,
+            Counts {
+                errors: 1,
+                warnings: 0
+            }
+        );
+        assert_eq!(check.silenced, 1);
+        assert!(check.fails_gate, "one error still trips --fail-on error");
+
+        let text = check.render_text();
+        for expected in ["policy    sha256:", "1 silenced", "dirty under this policy"] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn check_counts_suppressions_not_the_net_difference() {
+        // One finding is suppressed and one is added, so the total looks
+        // unchanged; the operator still needs to know a check was switched off.
+        let mut zero_amount = record(&tx('a'), "eip155:2424");
+        zero_amount.amount = Some("0".into());
+        let records = vec![zero_amount];
+        let policy =
+            parse(r#"{"version":1,"networks":["eip155:1"],"rules":{"zero-amount":"off"}}"#);
+        let check = PolicyCheck::new(&policy, &records, FailOn::None);
+
+        assert_eq!(
+            check.without_policy,
+            Counts {
+                errors: 0,
+                warnings: 1
+            }
+        );
+        assert_eq!(
+            check.with_policy,
+            Counts {
+                errors: 1,
+                warnings: 0
+            }
+        );
+        assert_eq!(check.silenced, 1, "the suppressed warning must be reported");
+        assert!(!check.fails_gate);
+    }
+
+    #[test]
+    fn a_clean_ledger_passes_its_own_gate() {
+        let records = vec![record(&tx('a'), "eip155:2424")];
+        let policy = parse(r#"{"version":1,"gate":{"fail_on":"warning"}}"#);
+        let check = PolicyCheck::new(&policy, &records, policy.gate.fail_on);
+        assert!(!check.fails_gate);
+        assert!(check.render_text().contains("clean under this policy"));
+    }
+}

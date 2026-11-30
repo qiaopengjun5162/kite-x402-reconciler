@@ -54,6 +54,7 @@ fn cli_help_lists_all_commands() {
         "reconcile",
         "decode",
         "sample",
+        "policy",
     ] {
         assert!(text.contains(command), "help missing command: {command}");
     }

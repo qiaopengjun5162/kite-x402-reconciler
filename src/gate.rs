@@ -7,6 +7,8 @@
 
 use std::str::FromStr;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::validate::ValidationReport;
 
 /// Lowest finding severity that makes a run fail.
@@ -58,6 +60,32 @@ impl FailOn {
             Self::Warning => "warning",
         }
     }
+
+    /// Combine the threshold a reviewer signed off on with a command-line
+    /// override.
+    ///
+    /// The policy artifact carries the strictness that was reviewed and
+    /// committed; `--fail-on` is a per-invocation convenience. Letting the
+    /// flag *relax* the artifact would reopen the exact hole the artifact
+    /// exists to close — two invocations of the same ledger judged by two
+    /// different rules, with nothing in the repository recording the looser
+    /// one. So an override may tighten the gate and is refused when it would
+    /// weaken it.
+    ///
+    /// `explicit` is `None` when the flag was not passed; the reviewed value
+    /// then applies unchanged.
+    pub fn resolve(reviewed: Self, explicit: Option<Self>) -> Result<Self, String> {
+        match explicit {
+            None => Ok(reviewed),
+            Some(level) if level >= reviewed => Ok(level),
+            Some(level) => Err(format!(
+                "policy requires --fail-on at least {}; refusing {} because it would \
+                 relax a reviewed threshold",
+                reviewed.as_str(),
+                level.as_str()
+            )),
+        }
+    }
 }
 
 impl FromStr for FailOn {
@@ -73,6 +101,21 @@ impl FromStr for FailOn {
                 Self::POSSIBLE_VALUES.join(", ")
             )),
         }
+    }
+}
+
+/// Serialize as the same word the CLI accepts (`"warning"`), so a policy file
+/// and a report never spell one threshold two ways.
+impl Serialize for FailOn {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for FailOn {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -149,5 +192,53 @@ mod tests {
         // Mirrors the `validate --strict` rule: never silently relax.
         assert_eq!(FailOn::None.max(FailOn::Error), FailOn::Error);
         assert_eq!(FailOn::Warning.max(FailOn::Error), FailOn::Warning);
+    }
+
+    #[test]
+    fn resolve_keeps_the_reviewed_threshold_when_the_flag_is_absent() {
+        for reviewed in [FailOn::None, FailOn::Error, FailOn::Warning] {
+            assert_eq!(FailOn::resolve(reviewed, None), Ok(reviewed));
+        }
+    }
+
+    #[test]
+    fn resolve_accepts_a_tighter_flag() {
+        assert_eq!(
+            FailOn::resolve(FailOn::None, Some(FailOn::Warning)),
+            Ok(FailOn::Warning)
+        );
+        assert_eq!(
+            FailOn::resolve(FailOn::Error, Some(FailOn::Error)),
+            Ok(FailOn::Error)
+        );
+        assert_eq!(
+            FailOn::resolve(FailOn::Error, Some(FailOn::Warning)),
+            Ok(FailOn::Warning)
+        );
+    }
+
+    #[test]
+    fn resolve_refuses_to_relax_the_reviewed_threshold() {
+        // A policy exists so that "clean" cannot be redefined by whoever runs
+        // the command; a looser flag must be an error, not a silent override.
+        let err = FailOn::resolve(FailOn::Warning, Some(FailOn::None)).unwrap_err();
+        assert!(err.contains("at least warning"), "{err}");
+        assert!(err.contains("refusing none"), "{err}");
+        assert!(FailOn::resolve(FailOn::Error, Some(FailOn::None)).is_err());
+    }
+
+    #[test]
+    fn fail_on_round_trips_through_json_as_the_cli_word() {
+        for level in [FailOn::None, FailOn::Error, FailOn::Warning] {
+            let json = serde_json::to_string(&level).unwrap();
+            assert_eq!(json, format!("\"{}\"", level.as_str()));
+            assert_eq!(serde_json::from_str::<FailOn>(&json).unwrap(), level);
+        }
+    }
+
+    #[test]
+    fn fail_on_deserialization_reuses_the_cli_error_message() {
+        let err = serde_json::from_str::<FailOn>("\"ERROR\"").unwrap_err();
+        assert!(err.to_string().contains("none, error, warning"), "{err}");
     }
 }

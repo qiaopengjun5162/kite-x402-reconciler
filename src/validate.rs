@@ -7,6 +7,35 @@ use chrono::DateTime;
 use serde::Serialize;
 
 use crate::model::{normalize_address, normalize_hash, normalize_nonce, SettlementRecord};
+use crate::policy::PolicyProvenance;
+
+/// Code for a settlement whose network is outside the policy allowlist.
+///
+/// Declared here, beside the other codes, because a policy may retune it like
+/// any other finding — but it is emitted by
+/// [`Policy::apply`](crate::policy::Policy::apply), since only a policy knows
+/// what the allowlist is.
+pub const NETWORK_NOT_ALLOWED: &str = "network-not-allowed";
+
+/// Every issue code this crate can emit.
+///
+/// This is the single registry: a policy that names a code outside this list
+/// is rejected at load time instead of being silently ignored, which is how a
+/// typo in a reviewed rule would otherwise turn into a check that never fires.
+pub const KNOWN_CODES: &[&str] = &[
+    "failure-without-reason",
+    "success-with-reason",
+    "invalid-network",
+    "missing-transaction",
+    "invalid-transaction",
+    "zero-amount",
+    "invalid-amount",
+    "invalid-payer",
+    "invalid-timestamp",
+    "duplicate-transaction",
+    "duplicate-nonce",
+    NETWORK_NOT_ALLOWED,
+];
 
 /// How serious a validation issue is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -42,6 +71,13 @@ pub struct ValidationReport {
     pub warnings: usize,
     /// All findings, in input order.
     pub issues: Vec<Issue>,
+    /// Which audit policy judged this ledger, when one was applied.
+    ///
+    /// Recorded in the artifact itself so an audit can be reproduced: the same
+    /// ledger judged by a policy with a different digest is a different
+    /// verdict, and the report says which one it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyProvenance>,
 }
 
 impl ValidationReport {
@@ -61,7 +97,32 @@ impl ValidationReport {
             errors,
             warnings,
             issues,
+            policy: None,
         }
+    }
+
+    /// Attach (or clear) the policy provenance recorded in the artifact.
+    pub fn with_policy(mut self, policy: Option<PolicyProvenance>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Keep only the findings a narrower view wants, preserving `checked` and
+    /// the policy provenance.
+    ///
+    /// `duplicates` is a view over validation findings, not a second
+    /// validator: dropping issues by hand would silently drop the digest too,
+    /// and a filtered report would then claim it was produced without a
+    /// policy.
+    pub fn filtered(self, mut keep: impl FnMut(&Issue) -> bool) -> Self {
+        let checked = self.checked;
+        let policy = self.policy;
+        let issues = self
+            .issues
+            .into_iter()
+            .filter(|issue| keep(issue))
+            .collect();
+        Self::from_issues(checked, issues).with_policy(policy)
     }
 
     fn push(&mut self, issue: Issue) {
@@ -622,6 +683,50 @@ mod tests {
         assert!(
             !report.issues.iter().any(|i| i.code == "invalid-timestamp"),
             "a padded RFC 3339 timestamp must validate, like other padded fields"
+        );
+    }
+
+    #[test]
+    fn the_known_code_registry_is_exactly_what_the_validator_emits() {
+        // A policy is only as good as this list: a code missing from it cannot
+        // be retuned (the file is rejected), and a code in it that nothing
+        // emits is a rule that silently does nothing. So build one batch that
+        // triggers every validator code and compare both directions.
+        let tx = format!("0x{}", "a".repeat(64));
+        let payer = format!("0x{}", "b".repeat(40));
+
+        let mut everything_wrong = record("not-caip2", "", Some("1.5"));
+        everything_wrong.success = false;
+        everything_wrong.payer = Some("0x1234".into());
+        everything_wrong.timestamp = Some("yesterday".into());
+
+        let mut success_with_reason = record("eip155:1", "0xabc", Some("0"));
+        success_with_reason.error_reason = Some("leftover".into());
+
+        let mut first = record("eip155:1", &tx, Some("1"));
+        first.payer = Some(payer.clone());
+        first.nonce = Some("n1".into());
+        let mut replay = record("eip155:1", &tx, Some("1"));
+        replay.payer = Some(payer);
+        replay.nonce = Some("n1".into());
+
+        let emitted: std::collections::BTreeSet<&str> =
+            validate_all(&[everything_wrong, success_with_reason, first, replay])
+                .issues
+                .iter()
+                .map(|issue| issue.code)
+                .collect();
+
+        // `network-not-allowed` is the one code only a policy can emit.
+        let expected: std::collections::BTreeSet<&str> = KNOWN_CODES
+            .iter()
+            .copied()
+            .filter(|code| *code != NETWORK_NOT_ALLOWED)
+            .collect();
+
+        assert_eq!(
+            emitted, expected,
+            "KNOWN_CODES and the codes validate_all actually emits have drifted"
         );
     }
 }

@@ -70,6 +70,7 @@ cat ledger.jsonl | kite-x402-reconciler summary --format json
 | `report` | Summary + issues to a file (or stdout) |
 | `decode` | Decode a base64 `PAYMENT-RESPONSE` header |
 | `sample` | Print a sample ledger for demos/tests |
+| `policy` | `show` a policy's canonical form + digest, `check` one (optionally against a ledger) |
 | `serve` | *(needs `--features web`)* Local browser UI to drag in ledgers and click into findings |
 
 Every command accepts `--format text|json|csv|html` (defaults vary by command).
@@ -82,7 +83,10 @@ kite-x402-reconciler report --input ledger.json --output report.html --format ht
 ```
 
 `validate`, `duplicates`, `reconcile` and `report` also accept
-`--fail-on none|error|warning` (default `none`).
+`--policy <file>` and `--fail-on none|error|warning`. Without a policy the
+threshold defaults to `none`; with one it defaults to the policy's
+`gate.fail_on`, and an explicit flag can only make it stricter
+(see [Policy as code](#policy-as-code)).
 
 ### Browser view (optional)
 
@@ -95,7 +99,7 @@ cargo run --release --features web -- serve
 ```
 
 It binds loopback only, has no authentication, and makes no outbound requests.
-The default build is unchanged: six dependencies, one binary, no server.
+The default build is unchanged: seven dependencies, one binary, no server.
 
 ## Two-ledger reconciliation
 
@@ -170,12 +174,83 @@ esac
 `validate --strict` is the deprecated spelling of `--fail-on error`. It can only
 tighten the threshold, never relax it.
 
+## Policy as code
+
+"Clean" is not a property of a ledger on its own. Which chains are in scope, how
+serious each finding is, and what may pass an unattended run are *your* rules,
+and they change for reasons the validator knows nothing about: a new chain goes
+live, an auditor decides a short/mock hash is acceptable in staging and fatal in
+production.
+
+Carrying those rules in a `--fail-on` flag on every invocation means the same
+ledger can be judged two ways — a CI step and a cron job disagree — with nothing
+in the repository recording which rule was actually in force. So the rules are a
+file:
+
+```json
+{
+  "version": 1,
+  "networks": ["eip155:2424"],
+  "rules": { "invalid-transaction": "error" },
+  "gate": { "fail_on": "error" }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `version` | Schema version this build understands (currently `1`). |
+| `networks` | CAIP-2 allowlist. A settlement on another chain becomes `network-not-allowed` (an error). Empty means "any network of valid shape", which is what runs without a policy. |
+| `rules` | Per-code severity: `error`, `warning` or `off`, keyed by the codes the report prints (see [Usage](docs/USAGE.md#validation-codes)). |
+| `gate.fail_on` | Default threshold for `validate`, `duplicates`, `report` and `reconcile`. |
+
+```bash
+kite-x402-reconciler validate --policy policy.example.json --input ledger.json
+kite-x402-reconciler report   --policy policy.example.json --input ledger.json --output report.json
+```
+
+Four rules make it an artifact rather than a config blob:
+
+- **One source of truth, one direction.** The file is the reviewed decision.
+  `--fail-on` may *tighten* it, and a flag that would relax it is refused with
+  exit `2`. Nothing ever writes the file back: there is no `--save-policy`, no
+  admin endpoint, no second copy in a database.
+- **Content-addressed.** `policy show` prints the canonical form — defaults
+  filled in, key order fixed — plus a `sha256:` digest of exactly those bytes,
+  reproducible with `shasum -a 256`. Re-indenting the file or reordering its keys
+  does not change the identity; changing a rule does. Every report records the
+  digest it was judged under (`validation.policy`), which is what makes an audit
+  reproducible months later.
+- **Typos are fatal.** An unknown issue code, an unknown key, a malformed or
+  duplicated network entry, or a `fail_on` value that is not a CLI word is a
+  load error. A rule that looks enforced and silently never fires is the failure
+  mode this exists to prevent.
+- **Static load, separate pre-flight.** Loading reads exactly one document and
+  checks it against facts compiled into the binary — never the clock, the
+  network, or another file — so a policy that loads in CI also loads on a
+  running instance. The cross-artifact question ("what would this policy do to
+  today's ledger?") is a separate, opt-in command:
+
+```bash
+kite-x402-reconciler policy show  policy.example.json   # canonical form + digest
+kite-x402-reconciler policy check policy.example.json   # load check: exit 1 if invalid
+
+# Preview before committing: findings before/after, how many a rule silences,
+# and exit 3 if today's ledger would fail the policy's own gate.
+kite-x402-reconciler policy check policy.example.json --input ledger.json
+```
+
+A working example lives in [`policy.example.json`](policy.example.json).
+The decision and its boundaries are recorded in
+[RFC 0003](specs/rfcs/0003-policy-as-code.md).
+
 ## Configuration
 
 No environment variables are required — the tool is fully offline and every
 command takes its input via `--input` (file or stdin). A [`.env.example`](.env.example)
 is included for wrapper scripts and documents the optional hints
 (`KITE_NETWORK`, `KITE_TOKEN_DECIMALS`, `KITE_RECONCILER_INPUT/OUTPUT`).
+Durable rules belong in a policy file, not in the environment: an env var is
+invisible to code review and travels with whoever happened to export it.
 
 ## Known limitations
 

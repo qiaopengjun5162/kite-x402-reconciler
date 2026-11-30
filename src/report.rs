@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::diff::LedgerDiff;
 use crate::model::SettlementRecord;
+use crate::policy::PolicyProvenance;
 use crate::reconcile::{Summary, Totals};
 use crate::validate::{Severity, ValidationReport};
 
@@ -57,6 +58,18 @@ fn csv_field(value: &str) -> String {
 
 fn to_json_pretty<T: Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string_pretty(value).expect("serialization to string cannot fail")
+}
+
+/// One line naming the policy an artifact was judged under.
+///
+/// The digest is the point: "clean" is only meaningful together with the rules
+/// that produced it, so a report that cannot name its policy is not auditable.
+fn policy_line(provenance: &PolicyProvenance) -> String {
+    let mut line = format!("{}  gate={}", provenance.digest, provenance.gate.as_str());
+    if let Some(source) = &provenance.source {
+        line.push_str(&format!("  source={source}"));
+    }
+    line
 }
 
 /// Escape a value before embedding it in HTML.
@@ -230,9 +243,17 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
         Format::Html => {
             let mut body = String::from("<h1>Validation report</h1>");
             body.push_str(&format!(
-                "<p class=\"sub\">Checked {} record(s)</p><div class=\"cards\">",
+                "<p class=\"sub\">Checked {} record(s)</p>",
                 report.checked
             ));
+            if let Some(policy) = &report.policy {
+                body.push_str(&format!(
+                    "<p class=\"sub\">Policy <code>{}</code> · gate {}</p>",
+                    html_escape(&policy.digest),
+                    html_escape(policy.gate.as_str())
+                ));
+            }
+            body.push_str("<div class=\"cards\">");
             body.push_str(&html_card(
                 "Errors",
                 &report.errors.to_string(),
@@ -268,6 +289,9 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                 "Validated {} record(s): {} error(s), {} warning(s)\n",
                 report.checked, report.errors, report.warnings
             );
+            if let Some(policy) = &report.policy {
+                out.push_str(&format!("policy {}\n", policy_line(policy)));
+            }
             for issue in &report.issues {
                 out.push_str(&format!(
                     "  [{}] #{} {} — {}\n",
@@ -384,6 +408,14 @@ pub fn render_full_report(
         Format::Html => {
             let mut body = String::from("<h1>x402 settlement report</h1>");
             body.push_str("<p class=\"sub\">Offline audit · exact atomic-unit money · no external resources</p>");
+            if let Some(policy) = &validation.policy {
+                body.push_str(&format!(
+                    "<p class=\"sub\">Policy <code>{}</code> · gate {} · {}</p>",
+                    html_escape(&policy.digest),
+                    html_escape(policy.gate.as_str()),
+                    html_escape(policy.source.as_deref().unwrap_or("built-in defaults"))
+                ));
+            }
             body.push_str(&html_summary_cards(summary));
             body.push_str("<div class=\"cards\">");
             body.push_str(&html_card(
@@ -496,6 +528,13 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
         Format::Html => {
             let mut body = String::from("<h1>Ledger reconciliation</h1>");
             body.push_str("<p class=\"sub\">Local records vs facilitator records</p>");
+            if let Some(policy) = &diff.policy {
+                body.push_str(&format!(
+                    "<p class=\"sub\">Policy <code>{}</code> · gate {}</p>",
+                    html_escape(&policy.digest),
+                    html_escape(policy.gate.as_str())
+                ));
+            }
             body.push_str("<div class=\"cards\">");
             body.push_str(&html_card("Matched", &diff.matched.to_string(), "ok"));
             body.push_str(&html_card(
@@ -641,6 +680,9 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
                 out.push_str(
                     "WARNING: successful records without a transaction hash were NOT reconciled.\n",
                 );
+            }
+            if let Some(policy) = &diff.policy {
+                out.push_str(&format!("policy {}\n", policy_line(policy)));
             }
 
             out.push_str("\nAmount mismatches:\n");
@@ -843,6 +885,7 @@ mod tests {
                 severity: Severity::Error,
                 message: "<script>alert(1)</script> & 'x'".into(),
             }],
+            policy: None,
         };
         let mut by_payer = BTreeMap::new();
         by_payer.insert("<img src=x onerror=alert(1)>".into(), Totals::default());
@@ -918,6 +961,7 @@ mod tests {
                 severity: Severity::Error,
                 message: "x".into(),
             }],
+            policy: None,
         };
         let html = render_full_report(&Summary::default(), &dirty, Format::Html);
         assert!(html.contains("class=\"card err\""), "errors must be marked");
@@ -1062,6 +1106,7 @@ mod tests {
                 severity: Severity::Warning,
                 message: "x".into(),
             }],
+            policy: None,
         };
         let html = render_validation(&dirty, Format::Html);
         assert!(html.contains("class=\"card err\""), "errors must be marked");
@@ -1143,6 +1188,7 @@ mod tests {
                 severity: Severity::Error,
                 message: "bad, network".into(),
             }],
+            policy: None,
         };
         assert!(render_validation(&report, Format::Json).contains("invalid-network"));
         let csv = render_validation(&report, Format::Csv);

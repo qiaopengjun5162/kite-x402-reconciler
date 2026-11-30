@@ -6,8 +6,9 @@ add dependencies deliberately removed.
 
 ## Product invariants (do not violate)
 
-- **Offline, zero-network, single binary.** The default build has six direct
-  dependencies. The optional `web` feature is a *shell*, off by default; it
+- **Offline, zero-network, single binary.** The default build has seven direct
+  dependencies (the seventh is `sha2`, used only for the policy digest). The
+  optional `web` feature is a *shell*, off by default; it
   must never duplicate validation or money logic — every endpoint calls the
   same library functions as the CLI.
 - **MSRV 1.88, edition 2021.** Do not bump the edition, switch to nightly
@@ -16,6 +17,13 @@ add dependencies deliberately removed.
 - **Exit codes are a contract** (`0` ok / `1` runtime failure / `2` usage /
   `3` gate failed). A broken input is `1`, never `3`. `report` writes its
   artifact before the gate is judged.
+- **Policy is a reviewed artifact, one-way.** Severity overrides, the network
+  allowlist and the default gate live in a committed policy file — never in
+  environment variables, a writable store, or an ad-hoc flag that only one
+  caller remembers. `--fail-on` may tighten a policy's gate; a flag that would
+  relax it exits `2`. No command writes a policy back. A new issue code must be
+  added to `validate::KNOWN_CODES`, otherwise no policy can name it and the
+  registry-reachability test fails.
 - **Release only on explicit "发"**: unreleased work accumulates in
   `[Unreleased]`. Adding a `Format` variant is semver-minor; a formal release
   after `Format::Html` should be 0.3.0.

@@ -1,5 +1,5 @@
 # cargo-deny policy: machine-verifiable supply chain for a tool whose pitch is
-# "six dependencies, single binary, offline". Adapted from Tyr Chen's
+# "seven dependencies, single binary, offline". Adapted from Tyr Chen's
 # rust-lib-template, trimmed to what this project actually needs.
 
 [graph]

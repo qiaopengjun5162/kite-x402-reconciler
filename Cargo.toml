@@ -13,7 +13,7 @@ categories = ["command-line-utilities", "network-programming"]
 [features]
 default = []
 # Optional local web UI. Off by default so the normal CLI build keeps its
-# six dependencies, single binary and offline/CI-friendly footprint.
+# seven dependencies, single binary and offline/CI-friendly footprint.
 web = ["dep:axum", "dep:tokio"]
 
 [dependencies]
@@ -23,6 +23,9 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "cloc
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 base64 = "0.23"
+# Content addressing for the audit policy: the digest a report carries is the
+# sha256 of the policy's canonical form (src/policy.rs).
+sha2 = "0.10"
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["net", "rt-multi-thread"], optional = true }
 

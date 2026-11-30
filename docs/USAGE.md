@@ -15,6 +15,10 @@ kite-x402-reconciler ingest --input ledger.json --format csv
 # Check validity (CI-friendly: --fail-on error exits 3 on any error).
 kite-x402-reconciler validate --input ledger.json --format text --fail-on error
 
+# Same, but judged by the rules committed in a policy file (chains in scope,
+# per-code severity, and the default gate).
+kite-x402-reconciler validate --input ledger.json --policy policy.example.json
+
 # Money view.
 kite-x402-reconciler summary --input ledger.json --format json
 
@@ -43,6 +47,42 @@ a `<script>` in an error message is shown as text rather than executed. The
 `--fail-on` exit-code contract is unchanged: a dirty ledger still exits `3`,
 and the HTML file is written before the gate is applied.
 
+## Audit policy
+
+`--policy <FILE>` replaces the built-in judgement with one committed JSON
+document. It is available on `validate`, `duplicates`, `report` and
+`reconcile`; see [README § Policy as code](../README.md#policy-as-code) for the
+rationale and the schema.
+
+```bash
+# Inspect what the tool would actually enforce: canonical form + sha256 digest.
+kite-x402-reconciler policy show policy.example.json
+
+# Validate the document alone (exit 1 on a bad artifact).
+kite-x402-reconciler policy check policy.example.json
+
+# Preview the policy against a ledger before committing it.
+# Exit 3 when that ledger would fail the policy's own gate.
+kite-x402-reconciler policy check policy.example.json --input ledger.json
+```
+
+Contract details worth relying on in scripts:
+
+- **The gate comes from the file.** With a policy, omitting `--fail-on` uses
+  `gate.fail_on`. Passing a flag may tighten it; a flag that would relax it
+  exits `2` with `policy requires --fail-on at least …` and does not run.
+- **The artifact names its policy.** JSON reports carry
+  `validation.policy = {digest, gate, source}`; text and HTML reports print the
+  same digest on a `policy` line. `reconcile --format json` carries it at
+  `policy`. CSV has no place for it — use JSON or HTML when the report is the
+  audit record.
+- **Exit codes do not change.** A policy cannot turn a runtime failure into a
+  gate failure: an unreadable or invalid policy is still `1`, and a dirty ledger
+  under a strict policy is still `3`.
+- **Nothing writes the file.** There is no command that saves a policy back, so
+  the only way to change the rules is to edit the file and review the diff. Two
+  runs of the same ledger under the same digest are comparable.
+
 ## Local web UI (optional)
 
 A browser front-end is available behind the non-default `web` feature:
@@ -61,7 +101,7 @@ The server binds loopback only and has **no authentication** — do not expose i
 to a LAN or a public interface. It makes no outbound requests, and the page has
 no external CSS/JS/fonts. Every analysis is performed by the same library
 functions the CLI calls; the browser is only a shell. A normal build (no
-`--features web`) remains a six-dependency, single-binary CLI.
+`--features web`) remains a seven-dependency, single-binary CLI.
 
 ## Feeding real x402 data
 
@@ -114,6 +154,11 @@ case. A blank nonce counts as absent, not as a nonce shared by every record.
 | `zero-amount` | warning | Successful settlement with amount 0 |
 | `invalid-payer` | warning | Payer is not `0x` + 40 hex |
 | `invalid-timestamp` | warning | Timestamp is not RFC 3339 |
+| `network-not-allowed` | error | Network is outside the policy's `networks` allowlist (only a policy emits this) |
+
+Every code above can be retuned by a policy's `rules` map (`error`, `warning` or
+`off`). The severity column is the built-in default, i.e. what a run without a
+policy reports.
 
 ## Library usage
 

@@ -15,7 +15,7 @@ clippy:
 test:
 	@cargo test --locked --all-features
 
-# The default build must stay at six dependencies, one binary. --all-features
+# The default build must stay at seven dependencies, one binary. --all-features
 # exercises the optional `web` shell too, so both surfaces are covered.
 msrv:
 	@cargo +1.88 check --locked --all-targets

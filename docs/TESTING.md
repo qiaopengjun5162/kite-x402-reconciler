@@ -63,7 +63,9 @@ well-formed value was *not* flagged.
 | `validate` (unit) | success/reason consistency, network, amount, tx hash, payer, timestamp, duplicate transaction, replayed nonce (same vs different payer), empty batch |
 | `reconcile` (unit) | totals and group-by, failed/invalid amounts excluded, `format_atomic` exactness and boundaries |
 | `report` (unit) | RFC 4180 CSV escaping, format parsing, validation/summary/record rendering in text/JSON/CSV |
+| `policy` (unit) | defaults and canonical form, digest formatting-insensitivity vs meaning-sensitivity plus one pinned vector, unknown code/key/version/network rejection, `off` suppression and counter recomputation, promote/demote, allowlist findings (and no double-report on a malformed network), stable ordering, provenance, preview counts |
 | `tests/cli.rs` (integration) | `--help`, `sample` JSON, `validate --strict` / `--fail-on` exit-code contract (`0`/`1`/`2`/`3`), report-still-written on a failing gate, `summary` via stdin, duplicate nonce detection, header decode, CSV pipeline, full report |
+| `tests/policy.rs` (integration) | `policy show` text/JSON and digest stability, bad artifact → `1`, loosening flag → `2`, `off` clearing the gate, allowlist turning a clean ledger dirty, policy gate applying with no flag, digest in JSON *and* HTML reports, `reconcile` provenance, preview "silenced" count and `3`, shipped example loads |
 
 ## Build & deploy
 
