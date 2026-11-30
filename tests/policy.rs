@@ -82,6 +82,39 @@ fn digest_of(text: &str) -> String {
 }
 
 #[test]
+fn the_printed_digest_is_the_hash_of_the_printed_document() {
+    // The README tells an operator they can verify a policy with `shasum`:
+    //
+    //   kite-x402-reconciler policy show p.json | tail -n +2 | shasum -a 256
+    //
+    // This is that claim, executed: hash everything after the header line and
+    // require it to equal the digest on the header. If it ever stops holding,
+    // the audit trail stops being independently verifiable.
+    let policy = Fixture::new(
+        "verifiable",
+        r#"{ "version": 1, "networks": ["eip155:2424"], "gate": { "fail_on": "warning" } }"#,
+    );
+    let text = stdout_text(&run(&["policy", "show", policy.path()], None));
+    let (header, document) = text
+        .split_once('\n')
+        .expect("a header line, then the document");
+    let digest = header
+        .split_whitespace()
+        .nth(1)
+        .expect("the digest is the second word");
+
+    use sha2::Digest as _;
+    let computed = format!(
+        "sha256:{}",
+        sha2::Sha256::digest(document.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(computed, digest);
+}
+
+#[test]
 fn cli_help_lists_the_policy_command() {
     let text = stdout_text(&run(&["--help"], None));
     assert!(text.contains("policy"), "help missing the policy command");
@@ -322,6 +355,7 @@ fn report_records_the_policy_in_every_audit_format() {
     let policy = Fixture::new("report", r#"{"version":1,"gate":{"fail_on":"error"}}"#);
     let json_path = Fixture::new("report-out", "{}");
     let html_path = Fixture::new("report-html", "");
+    let expected_digest = digest_of(&stdout_text(&run(&["policy", "show", policy.path()], None)));
 
     let json_run = run(
         &[
@@ -346,8 +380,32 @@ fn report_records_the_policy_in_every_audit_format() {
     assert_eq!(recorded["gate"], "error");
     assert_eq!(
         recorded["digest"].as_str().expect("digest"),
-        digest_of(&stdout_text(&run(&["policy", "show", policy.path()], None))),
+        expected_digest,
         "the artifact must name the exact policy that judged it"
+    );
+
+    // Text is what a human pastes into a ticket, so the provenance line has to
+    // carry the digest too — a line that renders empty is worse than none.
+    let text = stdout_text(&run(
+        &[
+            "report",
+            "--policy",
+            policy.path(),
+            "--input",
+            "-",
+            "--format",
+            "text",
+        ],
+        Some(CLEAN_LEDGER),
+    ));
+    assert!(
+        text.contains(&format!("policy {expected_digest}")),
+        "{text}"
+    );
+    assert!(text.contains("gate=error"), "{text}");
+    assert!(
+        text.contains(&format!("source={}", policy.path())),
+        "the reader must be able to find the file: {text}"
     );
 
     run(
@@ -495,6 +553,20 @@ fn reconcile_records_the_policy_identity() {
         .as_str()
         .expect("digest")
         .starts_with("sha256:"));
+
+    let text = stdout_text(&run(
+        &[
+            "reconcile",
+            "--local",
+            local.path(),
+            "--facilitator",
+            facilitator.path(),
+            "--policy",
+            policy.path(),
+        ],
+        None,
+    ));
+    assert!(text.contains("policy sha256:"), "{text}");
 }
 
 #[test]

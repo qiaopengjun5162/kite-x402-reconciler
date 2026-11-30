@@ -64,10 +64,12 @@ source of that judgement.**
    it would reopen the exact hole the file closes, and silently ignoring it would
    make the CLI lie about what it accepted.
 3. **Content-addressed identity.** The digest is `sha256` over the *canonical*
-   serialization (defaults filled in, key order fixed, whitespace gone), printed
-   as `sha256:<hex>`. Re-indenting the file does not change the identity; a rule
-   change does. Verified by a pinned vector that is also reproducible with
-   `shasum -a 256` on the compact form.
+   serialization (defaults filled in, key order fixed, two-space indentation,
+   one trailing newline), printed as `sha256:<hex>`. Re-indenting the file does
+   not change the identity; a rule change does. The hashed bytes are exactly the
+   bytes `policy show` prints, so the value is reproducible without this crate:
+   `policy show p.json | tail -n +2 | shasum -a 256`. A pinned vector and an
+   end-to-end test hold both halves of that claim.
 4. **Provenance in the artifact.** `validation.policy = {digest, gate, source}`
    in JSON reports, a `policy` line in text and HTML, `policy` in `reconcile`'s
    diff. This is the property that makes an audit reproducible: same ledger plus

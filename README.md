@@ -216,10 +216,16 @@ Four rules make it an artifact rather than a config blob:
   admin endpoint, no second copy in a database.
 - **Content-addressed.** `policy show` prints the canonical form — defaults
   filled in, key order fixed — plus a `sha256:` digest of exactly those bytes,
-  reproducible with `shasum -a 256`. Re-indenting the file or reordering its keys
-  does not change the identity; changing a rule does. Every report records the
-  digest it was judged under (`validation.policy`), which is what makes an audit
-  reproducible months later.
+  reproducible outside this tool:
+
+  ```bash
+  kite-x402-reconciler policy show policy.example.json | tail -n +2 | shasum -a 256
+  ```
+
+  Re-indenting the file or reordering its keys does not change the identity;
+  changing a rule does. Every report records the digest it was judged under
+  (`validation.policy`), which is what makes an audit reproducible months
+  later.
 - **Typos are fatal.** An unknown issue code, an unknown key, a malformed or
   duplicated network entry, or a `fail_on` value that is not a CLI word is a
   load error. A rule that looks enforced and silently never fires is the failure

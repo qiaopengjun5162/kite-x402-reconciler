@@ -155,17 +155,28 @@ impl Policy {
     }
 
     /// The document this build actually acts on: defaults filled in, key order
-    /// fixed, whitespace gone.
+    /// fixed, whitespace normalised to two-space indentation and one trailing
+    /// newline — a text file, not a fragment.
     ///
-    /// Same idea as canonical JSON in any config pipeline — what a reviewer
+    /// Same idea as canonical JSON in any config pipeline: what a reviewer
     /// compares is the meaning, not the formatting.
     #[must_use]
     pub fn canonical_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("a policy always serializes")
+        let mut text = serde_json::to_string_pretty(self).expect("a policy always serializes");
+        text.push('\n');
+        text
     }
 
+    /// The exact bytes [`Policy::canonical_json`] renders and
+    /// [`Policy::digest`] hashes.
+    ///
+    /// One rendering, used for both, so the digest a report carries can be
+    /// reproduced from what `policy show` prints — with `shasum`, not with this
+    /// crate.
     fn canonical_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("a policy always serializes")
+        let mut bytes = serde_json::to_vec_pretty(self).expect("a policy always serializes");
+        bytes.push(b'\n');
+        bytes
     }
 
     /// Content address of this policy, as `sha256:<hex>`.
@@ -412,7 +423,6 @@ pub fn describe(policy: &Policy, source: Option<&Path>) -> String {
     }
     line.push('\n');
     line.push_str(&policy.canonical_json());
-    line.push('\n');
     line
 }
 
@@ -488,18 +498,20 @@ mod tests {
     }
 
     #[test]
-    fn digest_is_a_sha256_of_the_canonical_form() {
+    fn digest_is_a_sha256_of_the_bytes_policy_show_prints() {
         // Pinned so an accidental change to the canonical form — a new default
-        // field, a renamed key — cannot silently re-identify every policy that
-        // is already recorded in past reports. The value is reproducible
-        // outside this crate:
+        // field, a renamed key, an indentation change — cannot silently
+        // re-identify every policy that is already recorded in past reports.
+        // Reproducible outside this crate: `policy show` prints this document
+        // after its header line, and
         //
-        //   printf '%s' '{"version":1,"networks":["eip155:2424"],"rules":{},"gate":{"fail_on":"none"}}' \
-        //     | shasum -a 256
+        //   kite-x402-reconciler policy show p.json | tail -n +2 | shasum -a 256
+        //
+        // gives the same value.
         let policy = parse(r#"{"version":1,"networks":["eip155:2424"]}"#);
         assert_eq!(
             policy.digest(),
-            "sha256:ffa45968de64e08a1d38b497df521934983153c3a5ca2ed58485d1a218034aab"
+            "sha256:c47b10dcf2ccf8bc43357dadfa1f8933150e65a127d932550925d218e203fcb3"
         );
         assert_eq!(policy.digest().len(), "sha256:".len() + 64);
         assert!(policy
@@ -507,6 +519,16 @@ mod tests {
             .trim_start_matches("sha256:")
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+        // One rendering, not two: the bytes that are hashed are the bytes that
+        // are printed, which is the only reason the shell recipe above works.
+        let mut hasher = Sha256::new();
+        hasher.update(policy.canonical_json().as_bytes());
+        assert_eq!(
+            format!("sha256:{}", hex(&hasher.finalize())),
+            policy.digest(),
+            "the digest must cover exactly the canonical form the CLI prints"
+        );
     }
 
     #[test]
@@ -643,6 +665,34 @@ mod tests {
         let records = vec![record(&tx('a'), "eip155:9999")];
         let report = judged(&parse(MINIMAL), &records);
         assert!(report.issues.is_empty(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn an_allowlisted_network_is_accepted() {
+        // The other direction of the allowlist. Without it, a predicate that
+        // answers "false" for everything still passes the out-of-scope test —
+        // mutation testing found exactly that, twice (`-> false` and `|| -> &&`),
+        // because no test ever asked for a network that was *in* the list.
+        let policy = parse(r#"{"version":1,"networks":["eip155:2424","eip155:1"]}"#);
+        assert!(policy.allows_network("eip155:2424"));
+        assert!(
+            policy.allows_network("eip155:1"),
+            "every entry counts, not just the first"
+        );
+        assert!(!policy.allows_network("eip155:9999"));
+
+        let records = vec![
+            record(&tx('a'), "eip155:2424"),
+            record(&tx('b'), "eip155:1"),
+        ];
+        assert!(
+            judged(&policy, &records).issues.is_empty(),
+            "settlements on allowlisted networks must not gain a finding"
+        );
+
+        // An empty list is not a list that matches nothing: it means the
+        // operator did not restrict networks at all.
+        assert!(parse(MINIMAL).allows_network("eip155:9999"));
     }
 
     #[test]
