@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use kite_x402_reconciler::changeset::PolicyDiff;
 use kite_x402_reconciler::diff::reconcile as reconcile_ledgers;
 use kite_x402_reconciler::gate::FailOn;
 use kite_x402_reconciler::ingest::{decode_payment_response, read_records};
@@ -61,10 +62,8 @@ enum Command {
         /// Deprecated alias for `--fail-on error`.
         #[arg(long, hide = true)]
         strict: bool,
-        /// Audit policy artifact (JSON): networks in scope and per-finding
-        /// severity. Without one, findings keep their built-in severity.
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[command(flatten)]
+        review: PolicyArgs,
         /// Exit with status 3 when findings reach this severity
         /// (`none`, `error`, `warning`). Defaults to the policy's gate; may
         /// tighten it, never relax it.
@@ -84,9 +83,8 @@ enum Command {
         input: Option<PathBuf>,
         #[arg(short, long, default_value = "text")]
         format: Format,
-        /// Audit policy artifact (JSON).
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[command(flatten)]
+        review: PolicyArgs,
         /// Exit with status 3 when findings reach this severity
         /// (`none`, `error`, `warning`). Defaults to the policy's gate; may
         /// tighten it, never relax it.
@@ -102,9 +100,8 @@ enum Command {
         output: PathBuf,
         #[arg(short, long, default_value = "json")]
         format: Format,
-        /// Audit policy artifact (JSON).
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        #[command(flatten)]
+        review: PolicyArgs,
         /// Exit with status 3 when findings reach this severity
         /// (`none`, `error`, `warning`). The report is still written before the
         /// status is reported.
@@ -122,11 +119,10 @@ enum Command {
         facilitator: PathBuf,
         #[arg(short, long, default_value = "text")]
         format: Format,
-        /// Audit policy artifact (JSON). Its findings are structural, so the
-        /// policy only supplies the gate — and the digest recorded in the
-        /// report.
-        #[arg(long)]
-        policy: Option<PathBuf>,
+        // Findings here are structural, so the policy only supplies the gate
+        // and the digest recorded in the report.
+        #[command(flatten)]
+        review: PolicyArgs,
         /// Exit with status 3 when findings reach this severity
         /// (`none`, `error`, `warning`). Defaults to the policy's gate; may
         /// tighten it, never relax it.
@@ -162,6 +158,27 @@ enum Command {
     },
 }
 
+/// The audit-policy arguments shared by every command that judges a ledger.
+///
+/// Kept in one place so the four commands cannot drift in *which* artifact they
+/// judge under: a flag added here reaches all of them, and one that is missing
+/// here cannot be silently accepted by a wrapper script.
+#[derive(Debug, Args)]
+struct PolicyArgs {
+    /// Audit policy artifact (JSON): networks in scope and per-finding
+    /// severity. Without one, findings keep their built-in severity.
+    #[arg(long)]
+    policy: Option<PathBuf>,
+    /// Refuse to judge anything unless the policy's digest is exactly this
+    /// (`sha256:<hex>`, as printed by `policy show`).
+    ///
+    /// Pins the run to the revision a reviewer signed off on. A policy edited
+    /// between review and execution fails with exit 2 instead of judging the
+    /// ledger under rules nobody approved.
+    #[arg(long, value_name = "SHA256")]
+    expect_digest: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 enum PolicyCommand {
     /// Print a policy's canonical form and content digest.
@@ -186,6 +203,28 @@ enum PolicyCommand {
         /// Ledger to preview against (omit to only check the policy itself).
         #[arg(short, long)]
         input: Option<PathBuf>,
+        /// Refuse to preview unless the policy's digest is exactly this
+        /// (`sha256:<hex>`, as printed by `policy show`).
+        #[arg(long, value_name = "SHA256")]
+        expect_digest: Option<String>,
+        #[arg(short, long, value_enum, default_value_t = PolicyFormat::Text)]
+        format: PolicyFormat,
+    },
+    /// Compare two policies as a reviewed change.
+    ///
+    /// The change is computed from what the two documents *mean*, not from a
+    /// text diff: re-indenting, reordering keys, reordering the allowlist or
+    /// renaming a file is not a change, restating the built-in severity is not
+    /// a change, and adding a network to an allowlist is reported as a
+    /// loosening — because an allowlist is what passes unremarked.
+    ///
+    /// Exits 3 when the change loosens the audit. Automation may tighten an
+    /// audit without asking; it may never loosen one.
+    Diff {
+        /// The policy currently in force.
+        before: PathBuf,
+        /// The policy being proposed.
+        after: PathBuf,
         #[arg(short, long, value_enum, default_value_t = PolicyFormat::Text)]
         format: PolicyFormat,
     },
@@ -225,12 +264,12 @@ fn run() -> Result<ExitCode> {
             input,
             format,
             strict,
-            policy: policy_path,
+            review,
             fail_on,
         } => {
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(policy_path.as_deref())?;
-            let gate = match resolve_gate(fail_on, audit.as_ref()) {
+            let audit = load_policy(&review)?;
+            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
                 Ok(gate) => gate,
                 Err(message) => return Ok(usage_error(&message)),
             };
@@ -241,7 +280,7 @@ fn run() -> Result<ExitCode> {
             } else {
                 gate
             };
-            let report = policy::evaluate(audit.as_ref(), &records, gate, policy_path.as_deref());
+            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
             print!("{}", render_validation(&report, format));
             Ok(gate_status(gate, &report))
         }
@@ -254,16 +293,16 @@ fn run() -> Result<ExitCode> {
         Command::Duplicates {
             input,
             format,
-            policy: policy_path,
+            review,
             fail_on,
         } => {
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(policy_path.as_deref())?;
-            let gate = match resolve_gate(fail_on, audit.as_ref()) {
+            let audit = load_policy(&review)?;
+            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
                 Ok(gate) => gate,
                 Err(message) => return Ok(usage_error(&message)),
             };
-            let report = policy::evaluate(audit.as_ref(), &records, gate, policy_path.as_deref());
+            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
             // A view over the validated findings, not a second validator: the
             // policy's severity changes and the digest travel with it.
             let duplicates = report.filtered(|issue| {
@@ -276,17 +315,17 @@ fn run() -> Result<ExitCode> {
             input,
             output,
             format,
-            policy: policy_path,
+            review,
             fail_on,
         } => {
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(policy_path.as_deref())?;
-            let gate = match resolve_gate(fail_on, audit.as_ref()) {
+            let audit = load_policy(&review)?;
+            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
                 Ok(gate) => gate,
                 Err(message) => return Ok(usage_error(&message)),
             };
             let summary = summarize(&records);
-            let report = policy::evaluate(audit.as_ref(), &records, gate, policy_path.as_deref());
+            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
             let body = render_full_report(&summary, &report, format);
             if output.as_os_str() == "-" {
                 print!("{body}");
@@ -303,21 +342,21 @@ fn run() -> Result<ExitCode> {
             local,
             facilitator,
             format,
-            policy: policy_path,
+            review,
             fail_on,
         } => {
             let local_records = read_records(Some(&local))
                 .with_context(|| format!("failed to read {}", local.display()))?;
             let facilitator_records = read_records(Some(&facilitator))
                 .with_context(|| format!("failed to read {}", facilitator.display()))?;
-            let audit = load_policy(policy_path.as_deref())?;
-            let gate = match resolve_gate(fail_on, audit.as_ref()) {
+            let audit = load_policy(&review)?;
+            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
                 Ok(gate) => gate,
                 Err(message) => return Ok(usage_error(&message)),
             };
             let provenance = audit
                 .as_ref()
-                .map(|policy| policy.provenance(policy_path.as_deref(), gate));
+                .map(|policy| policy.provenance(review.policy.as_deref(), gate));
             let diff =
                 reconcile_ledgers(&local_records, &facilitator_records).with_policy(provenance);
             print!("{}", render_diff(&diff, format));
@@ -381,9 +420,13 @@ fn run_policy(command: PolicyCommand) -> Result<ExitCode> {
         PolicyCommand::Check {
             policy: path,
             input,
+            expect_digest,
             format,
         } => {
             let audit = Policy::load(&path)?;
+            if let Err(message) = verify_digest(Some(&audit), expect_digest.as_deref()) {
+                return Ok(usage_error(&message));
+            }
             let Some(input) = input else {
                 // Loading *is* the check: every failure it can report is a
                 // fact this build already knows.
@@ -406,6 +449,35 @@ fn run_policy(command: PolicyCommand) -> Result<ExitCode> {
                 ExitCode::SUCCESS
             })
         }
+        PolicyCommand::Diff {
+            before,
+            after,
+            format,
+        } => {
+            let old = Policy::load(&before)?;
+            let new = Policy::load(&after)?;
+            let diff = PolicyDiff::between(&old, &new);
+            let body = match format {
+                PolicyFormat::Text => diff.render_text(&before, &after),
+                PolicyFormat::Json => {
+                    serde_json::to_string_pretty(&diff).expect("a diff always serializes")
+                }
+            };
+            print!("{body}");
+            if diff.weakens() {
+                // Say why the status is 3, in the terms a reviewer cares
+                // about: not "the command failed" but "something is now
+                // allowed through".
+                eprintln!(
+                    "changeset loosens the audit ({} of {} change(s)); \
+                     this needs a reviewer, not a re-run",
+                    diff.changes.loosening(),
+                    diff.changes.len()
+                );
+                return Ok(ExitCode::from(EXIT_GATE_FAILED));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -423,11 +495,19 @@ fn policy_document(audit: &Policy, path: &Path, format: PolicyFormat) -> String 
 }
 
 /// Load the policy named on the command line, if any.
-fn load_policy(path: Option<&Path>) -> Result<Option<Policy>> {
-    path.map(Policy::load).transpose()
+fn load_policy(args: &PolicyArgs) -> Result<Option<Policy>> {
+    args.policy.as_deref().map(Policy::load).transpose()
 }
 
-/// Resolve the effective threshold from the reviewed policy and the flag.
+/// Resolve the threshold from the reviewed policy and the command line.
+///
+/// Two refusals live here, both of them the same rule from two sides — *run
+/// under the artifact that was approved*:
+///
+/// - `--expect-digest` pins the exact revision, so a policy edited after review
+///   cannot judge anything until someone re-reviews it;
+/// - `--fail-on` may raise the reviewed gate and is refused when it would lower
+///   it, so the threshold cannot be redefined by whoever runs the command.
 ///
 /// The refusal is a `String` rather than an [`anyhow::Error`] because the
 /// caller maps it to the usage exit status: a flag that cannot be honoured is
@@ -435,9 +515,36 @@ fn load_policy(path: Option<&Path>) -> Result<Option<Policy>> {
 fn resolve_gate(
     cli: Option<FailOn>,
     policy: Option<&Policy>,
+    args: &PolicyArgs,
 ) -> std::result::Result<FailOn, String> {
+    verify_digest(policy, args.expect_digest.as_deref())?;
     let reviewed = policy.map_or(FailOn::None, |policy| policy.gate.fail_on);
     FailOn::resolve(reviewed, cli)
+}
+
+/// Check the loaded policy against the revision a reviewer recorded.
+///
+/// `policy check` has no gate of its own, but it still judges a ledger, so it
+/// pins the artifact through this same function: a second copy of this message
+/// would be a second chance to spell the digests differently.
+fn verify_digest(
+    policy: Option<&Policy>,
+    expected: Option<&str>,
+) -> std::result::Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let Some(policy) = policy else {
+        return Err("--expect-digest needs --policy: there is no artifact to pin".to_owned());
+    };
+    let actual = policy.digest();
+    if actual != expected {
+        return Err(format!(
+            "policy digest is {actual}, not the {expected} this run pinned; \
+             re-review the change and update --expect-digest"
+        ));
+    }
+    Ok(())
 }
 
 /// Report a usage error and hand back its exit status.

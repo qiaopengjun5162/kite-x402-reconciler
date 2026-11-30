@@ -32,6 +32,7 @@ six commands and `thiserror`).
 | `rfcs/0001-engineering-gates.md` | rfc | Accepted |
 | `rfcs/0002-mutation-tested-quality.md` | rfc | Accepted |
 | `rfcs/0003-policy-as-code.md` | rfc | Accepted |
+| `rfcs/0004-reviewable-changesets.md` | rfc | Accepted |
 
 ## Relationship to AGENTS.md
 

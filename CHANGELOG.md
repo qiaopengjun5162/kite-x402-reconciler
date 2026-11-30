@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Reviewable policy changesets** (`policy diff`, `--expect-digest`). A policy
+  change is now compared by meaning rather than by text: `policy diff old.json
+  new.json` reports each moved rule, network and gate with a direction, and
+  exits `3` when anything loosens the audit — automation may tighten an audit
+  without asking, never loosen one. The comparison uses *effective* rules, so
+  restating the built-in severity is not a change and deleting a rule is; it
+  reads `networks` as the allowlist it is, so adding a chain is reported as
+  looser and `[]` as "any network". The printed `changeset` id hashes the change
+  alone, so a reformatted or renamed file yields the same id instead of a second
+  approval request. Separately, `--expect-digest sha256:…` on `validate`,
+  `duplicates`, `report` and `reconcile` refuses to run (exit `2`, both digests
+  printed) unless the policy is the exact revision a reviewer recorded. Also
+  makes `validate::KNOWN_CODES` carry each code's built-in severity, so the two
+  can no longer drift. Recorded in RFC 0004.
+
 - **Audit policy as a versioned artifact** (`--policy`, `policy show`,
   `policy check`). Which chains are in scope, how serious each finding is, and
   what counts as clean for an unattended run are now one committed JSON document

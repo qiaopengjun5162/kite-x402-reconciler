@@ -64,8 +64,9 @@ well-formed value was *not* flagged.
 | `reconcile` (unit) | totals and group-by, failed/invalid amounts excluded, `format_atomic` exactness and boundaries |
 | `report` (unit) | RFC 4180 CSV escaping, format parsing, validation/summary/record rendering in text/JSON/CSV |
 | `policy` (unit) | defaults and canonical form, digest formatting-insensitivity vs meaning-sensitivity plus one pinned vector, unknown code/key/version/network rejection, `off` suppression and counter recomputation, promote/demote, allowlist findings (and no double-report on a malformed network), stable ordering, provenance, preview counts |
+| `changeset` (unit) | effective-rule comparison (restating the built-in severity is no change, deleting a rule is), allowlist direction in all four shapes (`any -> list`, `list -> any`, widen, narrow, swap), gate direction, verdict/count invariants, a change identity that survives reformatting, reordering and renaming |
 | `tests/cli.rs` (integration) | `--help`, `sample` JSON, `validate --strict` / `--fail-on` exit-code contract (`0`/`1`/`2`/`3`), report-still-written on a failing gate, `summary` via stdin, duplicate nonce detection, header decode, CSV pipeline, full report |
-| `tests/policy.rs` (integration) | `policy show` text/JSON and digest stability, bad artifact → `1`, loosening flag → `2`, `off` clearing the gate, allowlist turning a clean ledger dirty, policy gate applying with no flag, digest in JSON *and* HTML reports, `reconcile` provenance, preview "silenced" count and `3`, shipped example loads |
+| `tests/policy.rs` (integration) | `policy show` text/JSON and digest stability, bad artifact → `1`, loosening flag → `2`, `off` clearing the gate, allowlist turning a clean ledger dirty, policy gate applying with no flag, digest in JSON *and* HTML reports, `reconcile` provenance, preview "silenced" count and `3`, shipped example loads, `policy diff` (no-op → `0`, tightening → `0`, loosening → `3`, JSON shape, same id across file names), `--expect-digest` (stale → `2` and reformatted → `0`) enforced on all four judging commands |
 
 ## Build & deploy
 

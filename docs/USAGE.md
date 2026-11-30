@@ -64,13 +64,34 @@ kite-x402-reconciler policy check policy.example.json
 # Preview the policy against a ledger before committing it.
 # Exit 3 when that ledger would fail the policy's own gate.
 kite-x402-reconciler policy check policy.example.json --input ledger.json
+
+# Review a proposed change: computed from the two documents' meaning, not from a
+# text diff. Exit 3 when the change loosens the audit (needs a human).
+kite-x402-reconciler policy diff policy.json proposal.json
 ```
+
+What `policy diff` deliberately does *not* report as a change: re-indenting,
+reordering keys, reordering the network list, renaming the file, or a rule that
+restates the severity that already applied. What it does report, in the
+direction a reviewer needs: `networks` additions as **looser** (the list is what
+passes unremarked, and `[]` means every network), a deleted rule as the
+built-in severity coming back, and `fail-on` moving down as looser. `verdict` is
+`unchanged`, `tightens`, `weakens` or `mixed`.
+
+A policy being introduced for the first time can be compared against
+`{"version": 1}`, which is the document that overrides nothing — so "we closed
+the network list" shows up as a tightening rather than as an unexplained new
+file.
 
 Contract details worth relying on in scripts:
 
 - **The gate comes from the file.** With a policy, omitting `--fail-on` uses
   `gate.fail_on`. Passing a flag may tighten it; a flag that would relax it
   exits `2` with `policy requires --fail-on at least …` and does not run.
+- **The revision can be pinned.** `--expect-digest <sha256:…>` (on the same four
+  commands) checks the loaded policy against the digest a reviewer recorded. A
+  mismatch is exit `2` with both digests printed — a stale approval, not a dirty
+  ledger. `--expect-digest` without `--policy` is also exit `2`.
 - **The artifact names its policy.** JSON reports carry
   `validation.policy = {digest, gate, source}`; text and HTML reports print the
   same digest on a `policy` line. `reconcile --format json` carries it at
@@ -78,7 +99,9 @@ Contract details worth relying on in scripts:
   audit record.
 - **Exit codes do not change.** A policy cannot turn a runtime failure into a
   gate failure: an unreadable or invalid policy is still `1`, and a dirty ledger
-  under a strict policy is still `3`.
+  under a strict policy is still `3`. `policy diff` reuses `3` for "this change
+  loosens the audit", because that is the same thing a gate says: the run must
+  not proceed without a human.
 - **Nothing writes the file.** There is no command that saves a policy back, so
   the only way to change the rules is to edit the file and review the diff. Two
   runs of the same ledger under the same digest are comparable.

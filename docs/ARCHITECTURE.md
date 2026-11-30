@@ -12,6 +12,7 @@ src/lib.rs         public library API + sample_records()
   ├─ reconcile.rs  aggregate by network/payer/day with exact u128 arithmetic
   ├─ diff.rs       local-vs-facilitator pairing; four discrepancy kinds
   ├─ policy.rs     audit policy artifact: canonical form, sha256 identity, severity/net allowlist
+  ├─ changeset.rs  two policies compared by meaning: tighten/loosen verdict + change identity
   ├─ gate.rs       --fail-on threshold -> process exit status
   ├─ report.rs     render ValidationReport / Summary / diff / records as text|json|csv|html
   └─ web.rs        [feature = "web"] local-only axum shell + embedded HTML page
@@ -48,6 +49,21 @@ another.
 Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
 `LedgerDiff` rendered by the same `report.rs` and gated by the same `gate.rs`.
 
+Policy review is a third topology, with no ledger at all:
+
+```
+policy.json ──Policy::load──> Policy ──┐
+                                       ├─ changeset::PolicyDiff::between ─> verdict + changeset id
+proposal.json ─Policy::load─> Policy ──┘                                       │
+                                                              exit 3 when anything loosens
+```
+
+`changeset` compares *effective* rules — stated, or the built-in severity from
+`validate::KNOWN_CODES` — so the two traps of a text diff disappear: writing
+down the severity that already applied is not a change, and deleting a rule is
+one. It needs neither a clock nor a ledger, which is what lets a pull request
+run it as a pure function of two files.
+
 ## Key design decisions
 
 1. **Facilitator-compatible model.** Field names and JSON aliases match
@@ -82,10 +98,12 @@ Two-ledger mode feeds a second file into `diff::reconcile`, which emits a
 ## Extension points
 
 - Add a new validation rule: add a check in `validate::validate_all` plus a
-  stable `code` string, add that code to `validate::KNOWN_CODES`, and add a unit
-  test. Forgetting the registry entry is caught by
-  `the_known_code_registry_is_exactly_what_the_validator_emits` — a code a
-  policy cannot name is a code nobody can retune.
+  stable `code` string, add `(code, severity)` to `validate::KNOWN_CODES`, and
+  add a unit test. Forgetting the registry entry is caught by
+  `the_known_code_registry_is_exactly_what_the_validator_emits`, which compares
+  both the codes and their severities against what the validator emits — a code
+  a policy cannot name is a code nobody can retune, and a wrong severity there
+  makes `policy diff` call a loosening a tightening.
 - Add a new grouping: add a `BTreeMap` to `Summary` and fill it in `summarize`.
 - Add an input format: extend `ingest::parse_records`.
 - Add an output format: extend `report::Format` and the render functions.

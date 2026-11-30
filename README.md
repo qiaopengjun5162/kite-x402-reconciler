@@ -155,7 +155,7 @@ The tool is meant to run unattended, so the status codes are a contract:
 | `0` | Ran, and the ledger met the requested threshold |
 | `1` | Runtime failure (unreadable input, malformed ledger, write error) |
 | `2` | Usage error (unknown flag or bad value) |
-| `3` | Gate failed: findings at or above `--fail-on` |
+| `3` | Gate failed: findings at or above `--fail-on`, or (`policy diff`) a change that loosens the audit |
 
 `report` writes the artifact **before** applying the gate, so a failing run
 still leaves a report on disk:
@@ -213,7 +213,9 @@ Four rules make it an artifact rather than a config blob:
 - **One source of truth, one direction.** The file is the reviewed decision.
   `--fail-on` may *tighten* it, and a flag that would relax it is refused with
   exit `2`. Nothing ever writes the file back: there is no `--save-policy`, no
-  admin endpoint, no second copy in a database.
+  admin endpoint, no second copy in a database. The revision itself can be
+  pinned with `--expect-digest`, so a policy edited between review and
+  execution cannot judge anything until someone re-reviews it.
 - **Content-addressed.** `policy show` prints the canonical form — defaults
   filled in, key order fixed — plus a `sha256:` digest of exactly those bytes,
   reproducible outside this tool:
@@ -248,6 +250,60 @@ kite-x402-reconciler policy check policy.example.json --input ledger.json
 A working example lives in [`policy.example.json`](policy.example.json).
 The decision and its boundaries are recorded in
 [RFC 0003](specs/rfcs/0003-policy-as-code.md).
+
+### Reviewing a change
+
+A policy is code, so it changes in pull requests — and the question a reviewer
+has to answer ("does this make the audit catch more, or less?") is not one a
+text diff answers well:
+
+- a rule that restates the built-in severity looks like a change and is not,
+  while *deleting* a rule looks like a no-op and silently reverts to it;
+- `networks` is an allowlist, so **adding** a network widens what passes
+  unremarked, and an empty list means "every network", not "none";
+- re-indenting, reordering the list and renaming the file are all invisible to
+  the meaning and all visible in a diff.
+
+`policy diff` computes the change from the two documents' meaning, prints it,
+and exits `3` when it loosens the audit:
+
+```console
+$ kite-x402-reconciler policy diff policy.example.json proposal.json
+changeset sha256:044db5111c939fa0…
+from      sha256:e69a862545ee8b30…  (policy.example.json)
+to        sha256:71f58cccd3993db1…  (proposal.json)
+verdict   mixed  (5 change(s), 4 loosening)
+
+  networks  + eip155:1  (looser)
+  rule      duplicate-nonce         error (built-in) -> off  (looser)
+  rule      invalid-payer           warning (built-in) -> error  (tighter)
+  rule      invalid-transaction     error -> warning  (looser)
+  gate      fail-on error   -> none  (looser)
+```
+
+The asymmetry is the point: **automation may tighten an audit without asking,
+it may never loosen one.** A CI step can therefore do this and leave the
+loosening to a human:
+
+```bash
+git show origin/main:policy.json > /tmp/policy.base.json
+kite-x402-reconciler policy diff /tmp/policy.base.json policy.json   # exit 3 = needs review
+```
+
+The `changeset` id hashes the *change*, not the artifacts: the same delta
+reached from a reformatted file has the same id, so re-running a pipeline does
+not mint a second approval request competing with the first. Pinning the
+artifact itself is the other half of the question, and it is a separate flag —
+`--expect-digest` on `validate`, `duplicates`, `report` and `reconcile` refuses
+to run (exit `2`) unless the policy is the exact revision that was reviewed:
+
+```bash
+kite-x402-reconciler validate --policy policy.json \
+  --expect-digest sha256:e69a862545ee8b30… --input ledger.json
+```
+
+A changeset says *this loosening was approved*; the digest says *and it was
+applied to this file*. Neither substitutes for the other.
 
 ## Configuration
 

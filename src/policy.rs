@@ -40,7 +40,8 @@ use sha2::{Digest, Sha256};
 use crate::gate::FailOn;
 use crate::model::{NetworkId, SettlementRecord};
 use crate::validate::{
-    validate_all, Issue, Severity, ValidationReport, KNOWN_CODES, NETWORK_NOT_ALLOWED,
+    builtin_severity, known_codes, validate_all, Issue, Severity, ValidationReport,
+    NETWORK_NOT_ALLOWED,
 };
 
 /// Schema version this build understands.
@@ -124,10 +125,10 @@ impl Policy {
         }
 
         for code in self.rules.keys() {
-            if !KNOWN_CODES.contains(&code.as_str()) {
+            if builtin_severity(code).is_none() {
                 bail!(
                     "unknown issue code {code:?} in rules; known codes: {}",
-                    KNOWN_CODES.join(", ")
+                    known_codes().collect::<Vec<_>>().join(", ")
                 );
             }
         }
@@ -187,9 +188,7 @@ impl Policy {
     /// reproducible.
     #[must_use]
     pub fn digest(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(self.canonical_bytes());
-        format!("sha256:{}", hex(&hasher.finalize()))
+        sha256_tag(&self.canonical_bytes())
     }
 
     /// True when `network` (already trimmed) is in scope. An empty allowlist
@@ -414,6 +413,14 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// `sha256:<lowercase hex>` of `bytes` — the one spelling of a digest in this
+/// crate, so a policy and a changeset cannot end up looking different.
+pub(crate) fn sha256_tag(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("sha256:{}", hex(&hasher.finalize()))
+}
+
 /// Path plus canonical form, for the `policy show` human header.
 #[must_use]
 pub fn describe(policy: &Policy, source: Option<&Path>) -> String {
@@ -540,7 +547,22 @@ mod tests {
         let text = format!("{err:#}");
         assert!(text.contains("zero-amounts"), "{text}");
         assert!(text.contains("known codes"), "{text}");
-        assert!(text.contains("zero-amount"), "{text}");
+
+        // And it must actually list them: a message ending at "known codes:"
+        // leaves the operator to guess, which is how a typo survives review.
+        // Checking the list itself rather than the whole message matters —
+        // the rejected code is `zero-amounts`, so a bare `contains("zero-amount")`
+        // is satisfied by the input and would pass on an empty list.
+        let listed = text
+            .split_once("known codes:")
+            .expect("the message must introduce the list")
+            .1;
+        for code in known_codes() {
+            assert!(
+                listed.contains(code),
+                "the message must list {code:?} so the typo is fixable: {text}"
+            );
+        }
     }
 
     #[test]

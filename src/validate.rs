@@ -17,25 +17,51 @@ use crate::policy::PolicyProvenance;
 /// what the allowlist is.
 pub const NETWORK_NOT_ALLOWED: &str = "network-not-allowed";
 
-/// Every issue code this crate can emit.
+/// Every issue code this crate can emit, with the severity it carries when no
+/// policy overrides it.
 ///
 /// This is the single registry: a policy that names a code outside this list
 /// is rejected at load time instead of being silently ignored, which is how a
 /// typo in a reviewed rule would otherwise turn into a check that never fires.
-pub const KNOWN_CODES: &[&str] = &[
-    "failure-without-reason",
-    "success-with-reason",
-    "invalid-network",
-    "missing-transaction",
-    "invalid-transaction",
-    "zero-amount",
-    "invalid-amount",
-    "invalid-payer",
-    "invalid-timestamp",
-    "duplicate-transaction",
-    "duplicate-nonce",
-    NETWORK_NOT_ALLOWED,
+///
+/// The severity lives here rather than in a second table because a reviewer
+/// comparing two policies needs to know what a rule *replaces*: switching a
+/// warning off and switching an error off are different changes, and a rule
+/// entry that merely restates the built-in value is not a change at all. Two
+/// parallel tables would drift, and the drift would be silent — the one failure
+/// mode this registry exists to prevent.
+pub const KNOWN_CODES: &[(&str, Severity)] = &[
+    ("failure-without-reason", Severity::Error),
+    ("success-with-reason", Severity::Warning),
+    ("invalid-network", Severity::Error),
+    ("missing-transaction", Severity::Error),
+    ("invalid-transaction", Severity::Warning),
+    ("zero-amount", Severity::Warning),
+    ("invalid-amount", Severity::Error),
+    ("invalid-payer", Severity::Warning),
+    ("invalid-timestamp", Severity::Warning),
+    ("duplicate-transaction", Severity::Error),
+    ("duplicate-nonce", Severity::Error),
+    // Only a policy can emit this one, but it needs an entry all the same: with
+    // no rule for it, the finding is an error, and a change that silences it
+    // must be reported as a loosening.
+    (NETWORK_NOT_ALLOWED, Severity::Error),
 ];
+
+/// The severity every finding with `code` carries before a policy touches it,
+/// or `None` when `code` is not one this crate can emit.
+#[must_use]
+pub fn builtin_severity(code: &str) -> Option<Severity> {
+    KNOWN_CODES
+        .iter()
+        .find(|(name, _)| *name == code)
+        .map(|(_, severity)| *severity)
+}
+
+/// Every known code, in registry order, for error messages.
+pub fn known_codes() -> impl Iterator<Item = &'static str> {
+    KNOWN_CODES.iter().map(|(name, _)| *name)
+}
 
 /// How serious a validation issue is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -710,18 +736,18 @@ mod tests {
         replay.payer = Some(payer);
         replay.nonce = Some("n1".into());
 
-        let emitted: std::collections::BTreeSet<&str> =
+        let emitted: std::collections::BTreeMap<&str, Severity> =
             validate_all(&[everything_wrong, success_with_reason, first, replay])
                 .issues
                 .iter()
-                .map(|issue| issue.code)
+                .map(|issue| (issue.code, issue.severity))
                 .collect();
 
         // `network-not-allowed` is the one code only a policy can emit.
-        let expected: std::collections::BTreeSet<&str> = KNOWN_CODES
+        let expected: std::collections::BTreeMap<&str, Severity> = KNOWN_CODES
             .iter()
-            .copied()
-            .filter(|code| *code != NETWORK_NOT_ALLOWED)
+            .filter(|(code, _)| *code != NETWORK_NOT_ALLOWED)
+            .map(|(code, severity)| (*code, *severity))
             .collect();
 
         assert_eq!(

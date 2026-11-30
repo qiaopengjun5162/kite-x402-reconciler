@@ -15,15 +15,24 @@ add dependencies deliberately removed.
   rustfmt, or add a dependency that raises `rust-version` without an explicit
   decision recorded in `specs/`.
 - **Exit codes are a contract** (`0` ok / `1` runtime failure / `2` usage /
-  `3` gate failed). A broken input is `1`, never `3`. `report` writes its
-  artifact before the gate is judged.
+  `3` gate failed). A broken input is `1`, never `3`, and a flag that cannot be
+  honoured is `2`, never `3`. `report` writes its artifact before the gate is
+  judged. `3` also covers `policy diff` finding a loosening: in both cases the
+  meaning is "do not proceed without a human".
 - **Policy is a reviewed artifact, one-way.** Severity overrides, the network
   allowlist and the default gate live in a committed policy file — never in
   environment variables, a writable store, or an ad-hoc flag that only one
   caller remembers. `--fail-on` may tighten a policy's gate; a flag that would
   relax it exits `2`. No command writes a policy back. A new issue code must be
-  added to `validate::KNOWN_CODES`, otherwise no policy can name it and the
-  registry-reachability test fails.
+  added to `validate::KNOWN_CODES` *with its built-in severity*, otherwise no
+  policy can name it and the registry-reachability test fails; the severity is
+  what `policy diff` compares against, so a wrong one turns a loosening into a
+  tightening.
+- **Automation may tighten an audit, never loosen one.** A change that loosens
+  needs a human, and that judgement is computed by `policy diff`, not assembled
+  by reading two files: if you add a rule, a network or a gate change, make the
+  diff say what it does to the audit, and keep the changeset id covering the
+  change rather than the file it arrived in.
 - **Release only on explicit "发"**: unreleased work accumulates in
   `[Unreleased]`. Adding a `Format` variant is semver-minor; a formal release
   after `Format::Html` should be 0.3.0.

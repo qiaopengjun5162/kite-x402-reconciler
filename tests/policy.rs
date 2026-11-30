@@ -198,7 +198,10 @@ fn a_misspelled_rule_is_refused_instead_of_ignored() {
     assert!(err.contains("zero-amounts"), "{err}");
     assert!(err.contains("known codes"), "{err}");
     assert!(
-        err.contains("zero-amount"),
+        // Not `zero-amount`: the rejected code is `zero-amounts`, so that
+        // substring is satisfied by the input and would pass even if the list
+        // of valid codes were empty.
+        err.contains("duplicate-nonce") && err.contains("network-not-allowed"),
         "the message must list the valid codes: {err}"
     );
 }
@@ -577,4 +580,309 @@ fn the_shipped_example_policy_is_valid() {
     let output = run(&["policy", "check", path], None);
     assert!(output.status.success(), "{}", stderr_text(&output));
     assert!(stdout_text(&output).contains("sha256:"));
+}
+
+// ---- reviewing a policy change -------------------------------------------
+
+/// A policy in force, with one network in scope and a real gate.
+const IN_FORCE: &str = r#"{"version":1,"networks":["eip155:2424"],"gate":{"fail_on":"error"}}"#;
+
+/// The same policy, re-indented with its keys reordered: no change of meaning.
+const IN_FORCE_REFORMATTED: &str = r#"
+{
+  "gate":   { "fail_on": "error" },
+  "version": 1,
+  "networks": ["eip155:2424"]
+}
+"#;
+
+/// A proposal that lets more through: another network and a quieter gate.
+const LOOSER: &str = r#"{"version":1,"networks":["eip155:2424","eip155:1"],"rules":{"duplicate-nonce":"off"},"gate":{"fail_on":"none"}}"#;
+
+/// A proposal that catches more.
+const TIGHTER: &str = r#"{"version":1,"networks":["eip155:2424"],"rules":{"zero-amount":"error"},"gate":{"fail_on":"warning"}}"#;
+
+#[test]
+fn policy_diff_reports_no_change_for_a_reformat() {
+    // The reviewer's attention is the scarce resource here: a change of
+    // whitespace must not ask for any.
+    let before = Fixture::new("diff-before", IN_FORCE);
+    let after = Fixture::new("diff-reformatted", IN_FORCE_REFORMATTED);
+    let output = run(&["policy", "diff", before.path(), after.path()], None);
+    assert!(
+        output.status.success(),
+        "a no-op must not need approval: {}",
+        stderr_text(&output)
+    );
+    let text = stdout_text(&output);
+    assert!(text.contains("verdict   unchanged"), "{text}");
+    assert!(!text.contains("looser"), "{text}");
+}
+
+#[test]
+fn policy_diff_fails_when_the_change_loosens_the_audit() {
+    let before = Fixture::new("diff-tight-before", IN_FORCE);
+    let after = Fixture::new("diff-loose-after", LOOSER);
+    let output = run(&["policy", "diff", before.path(), after.path()], None);
+
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "a loosening is the one thing automation may not approve"
+    );
+    let text = stdout_text(&output);
+    assert!(text.contains("verdict   weakens"), "{text}");
+    assert!(text.contains("+ eip155:1"), "{text}");
+    assert!(
+        text.contains("error (built-in) -> off"),
+        "the reviewer must see what the rule replaced: {text}"
+    );
+    assert!(
+        text.contains("fail-on error   -> none"),
+        "the gate must be spelled out: {text}"
+    );
+    assert!(
+        stderr_text(&output).contains("3 of 3 change(s)"),
+        "the status needs a reason: {}",
+        stderr_text(&output)
+    );
+}
+
+#[test]
+fn policy_diff_passes_a_tightening_without_asking() {
+    let before = Fixture::new("diff-loose-before", IN_FORCE);
+    let after = Fixture::new("diff-tight-after", TIGHTER);
+    let output = run(&["policy", "diff", before.path(), after.path()], None);
+    assert!(
+        output.status.success(),
+        "tightening is safe to apply unattended: {}",
+        stderr_text(&output)
+    );
+    let text = stdout_text(&output);
+    assert!(text.contains("verdict   tightens"), "{text}");
+    assert!(text.contains("warning (built-in) -> error"), "{text}");
+}
+
+#[test]
+fn policy_diff_json_is_machine_readable() {
+    let before = Fixture::new("diff-json-before", IN_FORCE);
+    let after = Fixture::new("diff-json-after", LOOSER);
+    let output = run(
+        &[
+            "policy",
+            "diff",
+            before.path(),
+            after.path(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(3));
+
+    let diff: serde_json::Value =
+        serde_json::from_str(&stdout_text(&output)).expect("diff is JSON");
+    assert_eq!(diff["verdict"], "weakens");
+    assert!(diff["changeset"]
+        .as_str()
+        .expect("changeset")
+        .starts_with("sha256:"));
+    assert_eq!(diff["changes"]["scope"]["added"][0], "eip155:1");
+    assert_eq!(diff["changes"]["scope"]["effect"], "weakens");
+    assert_eq!(diff["changes"]["rules"][0]["code"], "duplicate-nonce");
+    assert_eq!(diff["changes"]["rules"][0]["after"], "off");
+    assert_eq!(diff["changes"]["gate"]["after"], "none");
+    assert_eq!(
+        diff["from"].as_str().expect("from").len(),
+        "sha256:".len() + 64
+    );
+
+    // The changeset names the change, not the files: same delta under another
+    // name is the same question for a reviewer, not a second twin of it.
+    let renamed = Fixture::new("diff-json-after-renamed", LOOSER);
+    let again = run(
+        &[
+            "policy",
+            "diff",
+            before.path(),
+            renamed.path(),
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    let second: serde_json::Value =
+        serde_json::from_str(&stdout_text(&again)).expect("diff is JSON");
+    assert_eq!(second["changeset"], diff["changeset"]);
+}
+
+#[test]
+fn expect_digest_refuses_a_policy_that_changed_after_review() {
+    // The approval was for one document. A different document — even a stricter
+    // one — has not been reviewed, and must not borrow the approval.
+    let reviewed = Fixture::new("pin-reviewed", IN_FORCE);
+    let digest = digest_of(&stdout_text(&run(
+        &["policy", "show", reviewed.path()],
+        None,
+    )));
+    let swapped = Fixture::new("pin-swapped", TIGHTER);
+
+    let output = run(
+        &[
+            "validate",
+            "--policy",
+            swapped.path(),
+            "--expect-digest",
+            &digest,
+            "--input",
+            "-",
+        ],
+        Some(CLEAN_LEDGER),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a stale pin is a usage error, not a dirty ledger"
+    );
+    let err = stderr_text(&output);
+    assert!(err.contains(&digest), "{err}");
+    assert!(err.contains("re-review"), "{err}");
+}
+
+#[test]
+fn expect_digest_accepts_the_reviewed_revision() {
+    let reviewed = Fixture::new("pin-ok", IN_FORCE);
+    let digest = digest_of(&stdout_text(&run(
+        &["policy", "show", reviewed.path()],
+        None,
+    )));
+    // Same meaning, different wording: the pinned identity is about meaning, so
+    // reformatting the file between review and execution is not a drift.
+    let reformatted = Fixture::new("pin-reformatted", IN_FORCE_REFORMATTED);
+
+    let output = run(
+        &[
+            "validate",
+            "--policy",
+            reformatted.path(),
+            "--expect-digest",
+            &digest,
+            "--input",
+            "-",
+        ],
+        Some(CLEAN_LEDGER),
+    );
+    assert!(output.status.success(), "{}", stderr_text(&output));
+}
+
+#[test]
+fn expect_digest_without_a_policy_is_a_usage_error() {
+    let output = run(
+        &[
+            "validate",
+            "--expect-digest",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--input",
+            "-",
+        ],
+        Some(CLEAN_LEDGER),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_text(&output).contains("needs --policy"),
+        "a pin with nothing to pin is a caller bug: {}",
+        stderr_text(&output)
+    );
+}
+
+#[test]
+fn every_judging_command_honours_the_pin() {
+    // One resolver, four commands. A future command that loads `--policy`
+    // without going through it would silently accept an unreviewed revision, so
+    // the contract is asserted per command rather than assumed.
+    let reviewed = Fixture::new("pin-all", IN_FORCE);
+    let digest = digest_of(&stdout_text(&run(
+        &["policy", "show", reviewed.path()],
+        None,
+    )));
+    let swapped = Fixture::new("pin-all-swapped", LOOSER);
+    let local = Fixture::new("pin-local", CLEAN_LEDGER);
+    let facilitator = Fixture::new("pin-facilitator", CLEAN_LEDGER);
+    let out_path = Fixture::new("pin-out", "{}");
+
+    let invocations: [Vec<&str>; 4] = [
+        vec!["validate", "--input", "-"],
+        vec!["duplicates", "--input", "-"],
+        vec![
+            "report",
+            "--input",
+            "-",
+            "--output",
+            out_path.path(),
+            "--format",
+            "json",
+        ],
+        vec![
+            "reconcile",
+            "--local",
+            local.path(),
+            "--facilitator",
+            facilitator.path(),
+        ],
+    ];
+
+    for mut args in invocations {
+        let command = args.first().copied().expect("a subcommand");
+        args.extend(["--policy", swapped.path(), "--expect-digest", &digest]);
+        let output = run(&args, Some(CLEAN_LEDGER));
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "`{command}` accepted a revision that is not the one reviewed: {}",
+            stderr_text(&output)
+        );
+    }
+}
+
+#[test]
+fn policy_check_honours_the_pin_too() {
+    // `check` takes the file positionally, so it is not in the loop above — but
+    // it previews a verdict for a human, which is exactly the moment a stale
+    // artifact would do damage.
+    let reviewed = Fixture::new("pin-check", IN_FORCE);
+    let digest = digest_of(&stdout_text(&run(
+        &["policy", "show", reviewed.path()],
+        None,
+    )));
+    let swapped = Fixture::new("pin-check-swapped", LOOSER);
+    let ledger = Fixture::new("pin-check-ledger", CLEAN_LEDGER);
+
+    let ok = run(
+        &[
+            "policy",
+            "check",
+            reviewed.path(),
+            "--input",
+            ledger.path(),
+            "--expect-digest",
+            &digest,
+        ],
+        None,
+    );
+    assert!(ok.status.success(), "{}", stderr_text(&ok));
+
+    let stale = run(
+        &[
+            "policy",
+            "check",
+            swapped.path(),
+            "--input",
+            ledger.path(),
+            "--expect-digest",
+            &digest,
+        ],
+        None,
+    );
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(stderr_text(&stale).contains("re-review"));
 }
