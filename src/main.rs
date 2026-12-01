@@ -4,19 +4,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kite_x402_reconciler::changeset::PolicyDiff;
 use kite_x402_reconciler::diff::reconcile as reconcile_ledgers;
 use kite_x402_reconciler::gate::FailOn;
 use kite_x402_reconciler::ingest::{decode_payment_response, read_records};
-use kite_x402_reconciler::policy::{self, Policy, PolicyCheck};
+use kite_x402_reconciler::policy::{self, Policy, PolicyCheck, PolicyProvenance};
 use kite_x402_reconciler::reconcile::summarize;
 use kite_x402_reconciler::report::{
     render_diff, render_full_report, render_records, render_summary, render_validation, Format,
 };
 use kite_x402_reconciler::sample_records;
-use kite_x402_reconciler::validate::ValidationReport;
+use kite_x402_reconciler::validate::{self, ValidationReport};
 
 /// Exit status when the run finished and the ledger failed the requested gate.
 ///
@@ -244,15 +244,57 @@ enum PolicyFormat {
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
-        Err(err) => {
+        Err(failure) => failure.exit(),
+    }
+}
+
+/// Why a run stopped before it could produce a verdict.
+///
+/// This type *is* the exit-status contract. A usage error (`2`) and a runtime
+/// failure (`1`) are different events on purpose: a wrapper alerts on one and
+/// not the other, so a typo in a cron line must never look like a dirty
+/// ledger. When each command mapped its own refusals to
+/// `Ok(ExitCode::from(2))` by hand, every new command was another chance to
+/// get that wrong; now the distinction is a type and it is turned into a
+/// status in exactly one place.
+#[derive(Debug)]
+enum Failure {
+    /// The invocation asked for something this build refuses to do. Nothing
+    /// was read, and re-running with a corrected command line would work.
+    Usage(String),
+    /// The input could not be read or the ledger could not be parsed.
+    Runtime(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Runtime(err)
+    }
+}
+
+impl Failure {
+    /// Refuse the invocation rather than the input.
+    fn usage(message: impl Into<String>) -> Self {
+        Self::Usage(message.into())
+    }
+
+    /// Print the reason and hand back the matching status.
+    fn exit(self) -> ExitCode {
+        match self {
+            Self::Usage(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(EXIT_USAGE)
+            }
             // `{:#}` keeps the anyhow context chain readable on one line.
-            eprintln!("error: {err:#}");
-            ExitCode::FAILURE
+            Self::Runtime(err) => {
+                eprintln!("error: {err:#}");
+                ExitCode::FAILURE
+            }
         }
     }
 }
 
-fn run() -> Result<ExitCode> {
+fn run() -> std::result::Result<ExitCode, Failure> {
     let cli = Cli::parse();
     match cli.command {
         Command::Ingest { input, format } => {
@@ -267,20 +309,26 @@ fn run() -> Result<ExitCode> {
             review,
             fail_on,
         } => {
+            // The artifact is resolved before the ledger is read. A stale pin
+            // means there is nothing to run *under approved rules*, so reading
+            // a large export first would only delay the refusal — and would
+            // make the exit status depend on whether the input happened to be
+            // readable, which is how a config error turns into a data error.
+            let audit = Audit::load(&review, fail_on)?;
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(&review)?;
-            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
-                Ok(gate) => gate,
-                Err(message) => return Ok(usage_error(&message)),
-            };
             // `--strict` can only tighten the threshold, never relax `--fail-on`
             // or the gate a reviewed policy asks for.
             let gate = if strict {
-                gate.max(FailOn::Error)
+                audit.gate.max(FailOn::Error)
             } else {
-                gate
+                audit.gate
             };
-            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
+            let report = policy::evaluate(
+                audit.policy.as_ref(),
+                &records,
+                gate,
+                review.policy.as_deref(),
+            );
             print!("{}", render_validation(&report, format));
             Ok(gate_status(gate, &report))
         }
@@ -296,20 +344,22 @@ fn run() -> Result<ExitCode> {
             review,
             fail_on,
         } => {
+            let audit = Audit::load(&review, fail_on)?;
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(&review)?;
-            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
-                Ok(gate) => gate,
-                Err(message) => return Ok(usage_error(&message)),
-            };
-            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
+            let report = policy::evaluate(
+                audit.policy.as_ref(),
+                &records,
+                audit.gate,
+                review.policy.as_deref(),
+            );
             // A view over the validated findings, not a second validator: the
-            // policy's severity changes and the digest travel with it.
-            let duplicates = report.filtered(|issue| {
-                matches!(issue.code, "duplicate-transaction" | "duplicate-nonce")
-            });
+            // policy's severity changes and the digest travel with it. The two
+            // codes come from the library so a rename cannot leave this filter
+            // matching nothing, which would report every ledger as clean.
+            let duplicates =
+                report.filtered(|issue| validate::DUPLICATE_CODES.contains(&issue.code));
             print!("{}", render_validation(&duplicates, format));
-            Ok(gate_status(gate, &duplicates))
+            Ok(gate_status(audit.gate, &duplicates))
         }
         Command::Report {
             input,
@@ -318,14 +368,15 @@ fn run() -> Result<ExitCode> {
             review,
             fail_on,
         } => {
+            let audit = Audit::load(&review, fail_on)?;
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            let audit = load_policy(&review)?;
-            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
-                Ok(gate) => gate,
-                Err(message) => return Ok(usage_error(&message)),
-            };
             let summary = summarize(&records);
-            let report = policy::evaluate(audit.as_ref(), &records, gate, review.policy.as_deref());
+            let report = policy::evaluate(
+                audit.policy.as_ref(),
+                &records,
+                audit.gate,
+                review.policy.as_deref(),
+            );
             let body = render_full_report(&summary, &report, format);
             if output.as_os_str() == "-" {
                 print!("{body}");
@@ -336,7 +387,7 @@ fn run() -> Result<ExitCode> {
             }
             // Gate after the artifact exists: a dirty ledger must still leave
             // a report on disk for the operator to inspect.
-            Ok(gate_status(gate, &report))
+            Ok(gate_status(audit.gate, &report))
         }
         Command::Reconcile {
             local,
@@ -345,22 +396,15 @@ fn run() -> Result<ExitCode> {
             review,
             fail_on,
         } => {
+            let audit = Audit::load(&review, fail_on)?;
             let local_records = read_records(Some(&local))
                 .with_context(|| format!("failed to read {}", local.display()))?;
             let facilitator_records = read_records(Some(&facilitator))
                 .with_context(|| format!("failed to read {}", facilitator.display()))?;
-            let audit = load_policy(&review)?;
-            let gate = match resolve_gate(fail_on, audit.as_ref(), &review) {
-                Ok(gate) => gate,
-                Err(message) => return Ok(usage_error(&message)),
-            };
-            let provenance = audit
-                .as_ref()
-                .map(|policy| policy.provenance(review.policy.as_deref(), gate));
-            let diff =
-                reconcile_ledgers(&local_records, &facilitator_records).with_policy(provenance);
+            let diff = reconcile_ledgers(&local_records, &facilitator_records)
+                .with_policy(audit.provenance(review.policy.as_deref()));
             print!("{}", render_diff(&diff, format));
-            Ok(gate_counts(gate, diff.errors(), diff.warnings()))
+            Ok(gate_counts(audit.gate, diff.errors(), diff.warnings()))
         }
         Command::Decode { header, format } => {
             let value = match header {
@@ -368,7 +412,12 @@ fn run() -> Result<ExitCode> {
                 None => {
                     use std::io::Read;
                     let mut text = String::new();
-                    std::io::stdin().read_to_string(&mut text)?;
+                    // Named explicitly: a bare `?` on an io error would arrive
+                    // as "failed to fill whole buffer", which says nothing
+                    // about which input the operator forgot to pipe in.
+                    std::io::stdin()
+                        .read_to_string(&mut text)
+                        .context("failed to read the header from stdin")?;
                     text
                 }
             };
@@ -407,7 +456,7 @@ struct PolicyView<'a> {
     policy: &'a Policy,
 }
 
-fn run_policy(command: PolicyCommand) -> Result<ExitCode> {
+fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> {
     match command {
         PolicyCommand::Show {
             policy: path,
@@ -424,9 +473,7 @@ fn run_policy(command: PolicyCommand) -> Result<ExitCode> {
             format,
         } => {
             let audit = Policy::load(&path)?;
-            if let Err(message) = verify_digest(Some(&audit), expect_digest.as_deref()) {
-                return Ok(usage_error(&message));
-            }
+            verify_digest(Some(&audit), expect_digest.as_deref()).map_err(Failure::usage)?;
             let Some(input) = input else {
                 // Loading *is* the check: every failure it can report is a
                 // fact this build already knows.
@@ -494,32 +541,52 @@ fn policy_document(audit: &Policy, path: &Path, format: PolicyFormat) -> String 
     }
 }
 
-/// Load the policy named on the command line, if any.
-fn load_policy(args: &PolicyArgs) -> Result<Option<Policy>> {
-    args.policy.as_deref().map(Policy::load).transpose()
+/// The audit artifact in force for one run, and the threshold it resolves to.
+///
+/// The four judging commands (`validate`, `duplicates`, `report`, `reconcile`)
+/// all need these same two things in the same order, and all refuse the same
+/// two invocations. Keeping that in one place is what stops them drifting: a
+/// new refusal reaches every command, and a command cannot accidentally skip
+/// the pin because it read the policy itself.
+struct Audit {
+    /// The loaded policy, when the invocation named one.
+    policy: Option<Policy>,
+    /// The threshold this run gates on: the reviewed value, never loosened.
+    gate: FailOn,
 }
 
-/// Resolve the threshold from the reviewed policy and the command line.
-///
-/// Two refusals live here, both of them the same rule from two sides — *run
-/// under the artifact that was approved*:
-///
-/// - `--expect-digest` pins the exact revision, so a policy edited after review
-///   cannot judge anything until someone re-reviews it;
-/// - `--fail-on` may raise the reviewed gate and is refused when it would lower
-///   it, so the threshold cannot be redefined by whoever runs the command.
-///
-/// The refusal is a `String` rather than an [`anyhow::Error`] because the
-/// caller maps it to the usage exit status: a flag that cannot be honoured is
-/// not a broken ledger.
-fn resolve_gate(
-    cli: Option<FailOn>,
-    policy: Option<&Policy>,
-    args: &PolicyArgs,
-) -> std::result::Result<FailOn, String> {
-    verify_digest(policy, args.expect_digest.as_deref())?;
-    let reviewed = policy.map_or(FailOn::None, |policy| policy.gate.fail_on);
-    FailOn::resolve(reviewed, cli)
+impl Audit {
+    /// Load the named policy and resolve the threshold against it.
+    ///
+    /// Two refusals live here, both of them the same rule from two sides —
+    /// *run under the artifact that was approved*:
+    ///
+    /// - `--expect-digest` pins the exact revision, so a policy edited after
+    ///   review cannot judge anything until someone re-reviews it;
+    /// - `--fail-on` may raise the reviewed gate and is refused when it would
+    ///   lower it, so the threshold cannot be redefined by whoever runs the
+    ///   command.
+    ///
+    /// Both refusals are [`Failure::Usage`] rather than runtime errors: a flag
+    /// that cannot be honoured is a broken invocation, not a broken ledger,
+    /// and the two must not share an exit status.
+    fn load(args: &PolicyArgs, cli: Option<FailOn>) -> std::result::Result<Self, Failure> {
+        let policy = args.policy.as_deref().map(Policy::load).transpose()?;
+        verify_digest(policy.as_ref(), args.expect_digest.as_deref()).map_err(Failure::usage)?;
+        let reviewed = policy
+            .as_ref()
+            .map_or(FailOn::None, |policy| policy.gate.fail_on);
+        let gate = FailOn::resolve(reviewed, cli).map_err(Failure::usage)?;
+        Ok(Self { policy, gate })
+    }
+
+    /// Provenance for a report that carries its own findings rather than a
+    /// [`ValidationReport`] (`reconcile`).
+    fn provenance(&self, source: Option<&Path>) -> Option<PolicyProvenance> {
+        self.policy
+            .as_ref()
+            .map(|policy| policy.provenance(source, self.gate))
+    }
 }
 
 /// Check the loaded policy against the revision a reviewer recorded.
@@ -545,12 +612,6 @@ fn verify_digest(
         ));
     }
     Ok(())
-}
-
-/// Report a usage error and hand back its exit status.
-fn usage_error(message: &str) -> ExitCode {
-    eprintln!("error: {message}");
-    ExitCode::from(EXIT_USAGE)
 }
 
 /// Maps the configured threshold onto a process exit status.

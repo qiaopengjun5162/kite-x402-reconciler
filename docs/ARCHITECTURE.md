@@ -105,6 +105,9 @@ run it as a pure function of two files.
   both the codes and their severities against what the validator emits — a code
   a policy cannot name is a code nobody can retune, and a wrong severity there
   makes `policy diff` call a loosening a tightening.
-- Add a new grouping: add a `BTreeMap` to `Summary` and fill it in `summarize`.
+- Add a new grouping: add a `BTreeMap` to `Summary`, fill it in `summarize`, and
+  add it to `Summary::groups()`. That list is the only place the breakdowns are
+  named — text, CSV and HTML all iterate it — so a grouping that is not in it
+  is computed on every record and never shown.
 - Add an input format: extend `ingest::parse_records`.
-- Add an output format: extend `report::Format` and the render functions.
+- Add a new output format: extend `report::Format` and the render functions.

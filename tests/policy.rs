@@ -796,6 +796,47 @@ fn expect_digest_without_a_policy_is_a_usage_error() {
 }
 
 #[test]
+fn the_pin_is_settled_before_the_ledger_is_read() {
+    // A stale pin and an unreadable ledger are both failures, but only one of
+    // them is about the invocation. If the ledger were opened first, the exit
+    // status would depend on whether the file happened to exist — so a rotated
+    // export would mask a policy nobody has re-approved, and the operator would
+    // be told to look at their data instead of at their approval.
+    let policy = Fixture::new("pin-order", IN_FORCE);
+    let pinned = run(
+        &[
+            "validate",
+            "--policy",
+            policy.path(),
+            "--expect-digest",
+            "sha256:0000",
+            "--input",
+            "/nonexistent/kite-x402-reconciler/ledger.json",
+        ],
+        None,
+    );
+    assert_eq!(
+        pinned.status.code(),
+        Some(2),
+        "the pin must be refused first, whatever the ledger does: {}",
+        stderr_text(&pinned)
+    );
+    assert!(stderr_text(&pinned).contains("re-review"));
+
+    // The contrast that gives the assertion its meaning: the same unreadable
+    // input without a pin is a runtime failure, not a usage error.
+    let unpinned = run(
+        &[
+            "validate",
+            "--input",
+            "/nonexistent/kite-x402-reconciler/ledger.json",
+        ],
+        None,
+    );
+    assert_eq!(unpinned.status.code(), Some(1));
+}
+
+#[test]
 fn every_judging_command_honours_the_pin() {
     // One resolver, four commands. A future command that loads `--policy`
     // without going through it would silently accept an unreviewed revision, so

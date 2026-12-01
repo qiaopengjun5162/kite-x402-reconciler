@@ -97,6 +97,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **One spelling per level, one list of breakdowns, one exit-status type.**
+  Three facts that were written down twice, each with a way to drift apart. A
+  finding's level was spelled by `#[serde(rename_all)]` for JSON and by a
+  `match` in every other renderer; it is now `Severity::as_str` (and `label`
+  for the human table), with `Serialize` implemented through it, so the CSV
+  column and the HTML tag cannot disagree with the JSON of the same run. The
+  three summary breakdowns were enumerated separately in each of the four
+  renderings; they are now `Summary::groups()`, which every format iterates.
+  And each judging command mapped its own refusals to exit `2` by hand; the
+  distinction between "this invocation was refused" and "this ledger could not
+  be read" is now a `Failure` type turned into a status in exactly one place.
+  One ordering change follows from that: `--expect-digest` is settled before
+  the ledger is read, so a stale pin exits `2` even when the input is also
+  unreadable, instead of reporting the input error and hiding the unapproved
+  policy behind it.
+
 - `--fail-on` no longer defaults to `none` unconditionally: when a policy is
   supplied it defaults to that policy's `gate.fail_on`, and an explicit flag may
   only raise it. A caller that passed both a policy and a weaker flag now exits
@@ -126,6 +142,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   existing signature, CLI flag or output format changes. Recorded in RFC 0005.
 
 ### Fixed
+
+- `summary --format text` never printed the by-payer breakdown. JSON, CSV and
+  HTML all carried it, so a reader of the default view saw two of the three
+  groupings and nothing said the third existed — on a ledger with several
+  payers, the network totals were the only view of who settled. Text now prints
+  all three sections, aligned on each section's own widest key.
 
 - Replay detection compared the raw nonce string, so it missed the replays it
   exists to catch: the same nonce written with surrounding whitespace

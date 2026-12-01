@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::model::{normalize_address, normalize_hash, normalize_nonce, SettlementRecord};
 use crate::policy::PolicyProvenance;
@@ -16,6 +16,22 @@ use crate::time::parse_utc;
 /// [`Policy::apply`](crate::policy::Policy::apply), since only a policy knows
 /// what the allowlist is.
 pub const NETWORK_NOT_ALLOWED: &str = "network-not-allowed";
+
+/// Code for a transaction hash that settles more than once.
+pub const DUPLICATE_TRANSACTION: &str = "duplicate-transaction";
+
+/// Code for a `(payer, nonce)` pair used more than once.
+pub const DUPLICATE_NONCE: &str = "duplicate-nonce";
+
+/// The two codes `duplicates` shows, and the reason they are constants.
+///
+/// That command is a *view*: it runs the full validation and then keeps only
+/// these findings, so it has to name them. A literal spelled in `main.rs` would
+/// be a second copy of a wire value — rename it in the registry and no test
+/// fails, because the view would simply keep nothing and report every ledger as
+/// free of replays. Naming them here makes that rename a compile error at the
+/// one call site that filters.
+pub const DUPLICATE_CODES: [&str; 2] = [DUPLICATE_TRANSACTION, DUPLICATE_NONCE];
 
 /// Every issue code this crate can emit, with the severity it carries when no
 /// policy overrides it.
@@ -40,8 +56,8 @@ pub const KNOWN_CODES: &[(&str, Severity)] = &[
     ("invalid-amount", Severity::Error),
     ("invalid-payer", Severity::Warning),
     ("invalid-timestamp", Severity::Warning),
-    ("duplicate-transaction", Severity::Error),
-    ("duplicate-nonce", Severity::Error),
+    (DUPLICATE_TRANSACTION, Severity::Error),
+    (DUPLICATE_NONCE, Severity::Error),
     // Only a policy can emit this one, but it needs an entry all the same: with
     // no rule for it, the finding is an error, and a change that silences it
     // must be reported as a loosening.
@@ -64,13 +80,53 @@ pub fn known_codes() -> impl Iterator<Item = &'static str> {
 }
 
 /// How serious a validation issue is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     /// The record is not trustworthy and should not be counted.
     Error,
     /// The record is usable but suspicious.
     Warning,
+}
+
+impl Severity {
+    /// The machine word for this severity, and the only spelling any surface
+    /// may use.
+    ///
+    /// A finding travels into four formats from one run. If JSON said
+    /// `"warning"` while the CSV column said `"Warning"`, a consumer joining
+    /// them would silently see two different levels — so the word is a
+    /// function here, and [`Serialize`] is implemented in terms of it rather
+    /// than through `#[serde(rename_all)]`, which would be a second place to
+    /// edit and a second thing to keep in step.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+
+    /// Upper-case label for the human table: the same word, shouted.
+    ///
+    /// Returned unpadded on purpose. Padding is a property of one rendering,
+    /// not of a severity, and a value that differs from [`Self::as_str`] only
+    /// in invisible trailing space is a trap for the next person who compares
+    /// the two.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Error => "ERROR",
+            Self::Warning => "WARNING",
+        }
+    }
+}
+
+/// Serialize as [`Severity::as_str`], so the JSON and the CSV/HTML tags of one
+/// run cannot disagree about what a level is called.
+impl Serialize for Severity {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// A single validation finding.
@@ -315,7 +371,7 @@ fn append_duplicate_issues(records: &[SettlementRecord], report: &mut Validation
         if let Some(first) = first_tx.insert(key, index) {
             report.push(Issue {
                 index,
-                code: "duplicate-transaction",
+                code: DUPLICATE_TRANSACTION,
                 severity: Severity::Error,
                 message: format!(
                     "transaction repeats the record at index {first}: {:?}",
@@ -346,7 +402,7 @@ fn append_duplicate_issues(records: &[SettlementRecord], report: &mut Validation
         if !seen_nonces.insert((payer_key, nonce_key)) {
             report.push(Issue {
                 index,
-                code: "duplicate-nonce",
+                code: DUPLICATE_NONCE,
                 severity: Severity::Error,
                 message: format!("payer {payer} reused nonce {nonce:?}"),
             });
@@ -733,6 +789,46 @@ mod tests {
             vec![1],
             "only the timestamp that cannot be a leap second is flagged"
         );
+    }
+
+    #[test]
+    fn the_duplicate_view_names_codes_the_registry_knows() {
+        // `duplicates` filters by these names. A code that is not in the
+        // registry cannot be retuned by a policy (the file is rejected), so the
+        // view and the policy would disagree about which findings can be
+        // silenced — the view keeps a finding a reviewed policy has no way to
+        // mention.
+        for code in DUPLICATE_CODES {
+            assert_eq!(
+                builtin_severity(code),
+                Some(Severity::Error),
+                "{code} must be a registered error, because `duplicates` shows it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_severity_has_one_spelling_across_formats() {
+        // The same finding is rendered as JSON, as a CSV cell and as an HTML
+        // tag. These words are the contract a consumer joins on, so they are
+        // asserted rather than left to whichever derive happens to be in use.
+        for (severity, word, label) in [
+            (Severity::Error, "error", "ERROR"),
+            (Severity::Warning, "warning", "WARNING"),
+        ] {
+            assert_eq!(severity.as_str(), word);
+            assert_eq!(severity.label(), label);
+            assert_eq!(
+                serde_json::to_string(&severity).expect("a severity serializes"),
+                format!("\"{word}\""),
+                "the JSON spelling must be the same word the CSV/HTML tags use"
+            );
+            assert_eq!(
+                label,
+                word.to_ascii_uppercase(),
+                "the human label must be the machine word, upper-cased"
+            );
+        }
     }
 
     #[test]

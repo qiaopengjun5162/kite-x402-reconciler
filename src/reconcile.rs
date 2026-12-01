@@ -98,6 +98,49 @@ pub fn summarize(records: &[SettlementRecord]) -> Summary {
     summary
 }
 
+/// One breakdown of a [`Summary`].
+///
+/// The three breakdowns are named in exactly one place — [`Summary::groups`] —
+/// because they used to be spelled out separately in each renderer, and the
+/// human one had quietly drifted: text printed networks and days, while JSON,
+/// CSV and HTML all printed payers too. A renderer iterates this list, so a
+/// grouping added here reaches every format or none of them.
+#[derive(Clone, Copy, Debug)]
+pub struct Group<'a> {
+    /// Machine label, written into the CSV `group` column (`network`).
+    pub label: &'static str,
+    /// Human heading, printed as `By network:` and `<h2>By network</h2>`.
+    pub heading: &'static str,
+    /// Totals for this breakdown.
+    pub totals: &'a BTreeMap<String, Totals>,
+}
+
+impl Summary {
+    /// The breakdowns, in the order every format presents them.
+    #[must_use]
+    pub fn groups(&self) -> [Group<'_>; 3] {
+        [
+            Group {
+                label: "network",
+                heading: "By network",
+                totals: &self.by_network,
+            },
+            Group {
+                label: "payer",
+                heading: "By payer",
+                totals: &self.by_payer,
+            },
+            // `(UTC)` is not decoration: a ledger mixing offsets would
+            // otherwise appear to have days that do not add up.
+            Group {
+                label: "day",
+                heading: "By day (UTC)",
+                totals: &self.by_day,
+            },
+        ]
+    }
+}
+
 /// Format an atomic amount using `decimals` places, as an exact decimal string.
 ///
 /// This avoids floating point entirely: value `1234567` with 6 decimals
@@ -238,6 +281,42 @@ mod tests {
     #[test]
     fn format_atomic_handles_large_values() {
         assert_eq!(format_atomic(u128::MAX, 0), u128::MAX.to_string());
+    }
+
+    #[test]
+    fn every_breakdown_reaches_every_renderer_through_one_list() {
+        // `groups()` is the only place the breakdowns are named, so it is also
+        // the only place one can be dropped or repeated. Pointer identity pins
+        // which map each entry carries: an entry pointing at the wrong map
+        // would print one breakdown twice under two headings, which reads as
+        // "payers and networks happen to agree" rather than as a bug.
+        let mut summary = Summary::default();
+        summary
+            .by_network
+            .insert("eip155:1".into(), Totals::default());
+        summary.by_payer.insert("0xabc".into(), Totals::default());
+        summary
+            .by_day
+            .insert("2026-11-17".into(), Totals::default());
+
+        let expected: [(&str, &BTreeMap<String, Totals>); 3] = [
+            ("network", &summary.by_network),
+            ("payer", &summary.by_payer),
+            ("day", &summary.by_day),
+        ];
+        let groups = summary.groups();
+        assert_eq!(groups.len(), expected.len(), "one entry per breakdown");
+        for (group, (label, totals)) in groups.iter().zip(expected) {
+            assert_eq!(group.label, label, "CSV group label");
+            assert!(
+                std::ptr::eq(group.totals, totals),
+                "{label}: the entry must carry that breakdown's own totals"
+            );
+            assert!(
+                group.heading.starts_with("By "),
+                "{label}: headings are printed verbatim by text and HTML"
+            );
+        }
     }
 
     #[test]

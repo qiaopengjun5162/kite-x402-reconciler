@@ -8,8 +8,8 @@ use serde::Serialize;
 use crate::diff::LedgerDiff;
 use crate::model::SettlementRecord;
 use crate::policy::PolicyProvenance;
-use crate::reconcile::{Summary, Totals};
-use crate::validate::{Severity, ValidationReport};
+use crate::reconcile::{Group, Summary, Totals};
+use crate::validate::ValidationReport;
 
 /// Output format selected on the CLI.
 ///
@@ -186,6 +186,62 @@ fn html_totals_table(groups: &BTreeMap<String, Totals>) -> String {
     out
 }
 
+/// The errors/warnings card pair, painted only when non-zero.
+///
+/// Two HTML views show these same two numbers under the same rule, and that
+/// rule is what makes a clean ledger *look* clean — so it is written once
+/// rather than twice. A copy is a second place for a `> 0` to be inverted.
+fn html_findings_cards(errors: usize, warnings: usize) -> String {
+    let mut out = String::from("<div class=\"cards\">");
+    out.push_str(&html_card(
+        "Errors",
+        &errors.to_string(),
+        if errors > 0 { "err" } else { "" },
+    ));
+    out.push_str(&html_card(
+        "Warnings",
+        &warnings.to_string(),
+        if warnings > 0 { "warn" } else { "" },
+    ));
+    out.push_str("</div>");
+    out
+}
+
+/// The narrowest key column the text report will use.
+///
+/// A floor, not a fixed width: with a short key like `eip155:1` the counters
+/// would otherwise start immediately after it and read as a continuation of
+/// the heading above them.
+const MIN_KEY_WIDTH: usize = 12;
+
+/// Rows of one breakdown for the text report.
+///
+/// The key column is as wide as the widest key *of this breakdown*: a payer
+/// address is 42 characters and a CAIP-2 network id is not, so a single fixed
+/// width would either misalign every payer row or leave a canyon in the network
+/// table. The numeric columns are identical across breakdowns so two sections
+/// can be read against each other.
+fn text_group_rows(group: &Group<'_>) -> String {
+    if group.totals.is_empty() {
+        return "  (no records)\n".to_owned();
+    }
+    let width = group
+        .totals
+        .keys()
+        .map(|key| key.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(MIN_KEY_WIDTH);
+    let mut out = String::new();
+    for (key, totals) in group.totals {
+        out.push_str(&format!(
+            "  {key:<width$}  count={:<4} ok={:<4} fail={:<4} atomic={}\n",
+            totals.count, totals.succeeded, totals.failed, totals.amount_atomic
+        ));
+    }
+    out
+}
+
 /// Render already-escaped rows under plain headers.
 ///
 /// Callers escape each cell with [`html_escape`] before passing them here;
@@ -219,15 +275,13 @@ fn html_issues_table(report: &ValidationReport) -> String {
         "<table><thead><tr><th>#</th><th>Severity</th><th>Code</th><th>Message</th></tr></thead><tbody>",
     );
     for issue in &report.issues {
-        let (tag, class) = match issue.severity {
-            Severity::Error => ("error", "error"),
-            Severity::Warning => ("warning", "warning"),
-        };
+        // The tag text and the CSS class are deliberately the same word: both
+        // come from the severity, so the stylesheet cannot be missing a class
+        // that a rendering path emits.
+        let tag = issue.severity.as_str();
         out.push_str(&format!(
-            "<tr><td>{}</td><td><span class=\"tag {}\">{}</span></td><td><code>{}</code></td><td>{}</td></tr>",
+            "<tr><td>{}</td><td><span class=\"tag {tag}\">{tag}</span></td><td><code>{}</code></td><td>{}</td></tr>",
             issue.index,
-            class,
-            tag,
             html_escape(issue.code),
             html_escape(&issue.message)
         ));
@@ -253,18 +307,7 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                     html_escape(policy.gate.as_str())
                 ));
             }
-            body.push_str("<div class=\"cards\">");
-            body.push_str(&html_card(
-                "Errors",
-                &report.errors.to_string(),
-                if report.errors > 0 { "err" } else { "" },
-            ));
-            body.push_str(&html_card(
-                "Warnings",
-                &report.warnings.to_string(),
-                if report.warnings > 0 { "warn" } else { "" },
-            ));
-            body.push_str("</div>");
+            body.push_str(&html_findings_cards(report.errors, report.warnings));
             body.push_str(&html_issues_table(report));
             html_document("Validation report", &body)
         }
@@ -275,10 +318,7 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                     "{},{},{},{}\n",
                     issue.index,
                     csv_field(issue.code),
-                    csv_field(match issue.severity {
-                        crate::validate::Severity::Error => "error",
-                        crate::validate::Severity::Warning => "warning",
-                    }),
+                    csv_field(issue.severity.as_str()),
                     csv_field(&issue.message)
                 ));
             }
@@ -293,12 +333,11 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                 out.push_str(&format!("policy {}\n", policy_line(policy)));
             }
             for issue in &report.issues {
+                // `{:<5}` is the width of the longest label: the severity owns
+                // the word, the report owns the column.
                 out.push_str(&format!(
-                    "  [{}] #{} {} — {}\n",
-                    match issue.severity {
-                        crate::validate::Severity::Error => "ERROR",
-                        crate::validate::Severity::Warning => "WARN ",
-                    },
+                    "  [{:<5}] #{} {} — {}\n",
+                    issue.severity.label(),
                     issue.index,
                     issue.code,
                     issue.message
@@ -317,27 +356,21 @@ pub fn render_summary(summary: &Summary, format: Format) -> String {
             let mut body = String::from("<h1>Settlement summary</h1>");
             body.push_str("<p class=\"sub\">Exact u128 atomic-unit totals · days in UTC</p>");
             body.push_str(&html_summary_cards(summary));
-            body.push_str("<h2>By network</h2>");
-            body.push_str(&html_totals_table(&summary.by_network));
-            body.push_str("<h2>By payer</h2>");
-            body.push_str(&html_totals_table(&summary.by_payer));
-            body.push_str("<h2>By day (UTC)</h2>");
-            body.push_str(&html_totals_table(&summary.by_day));
+            for group in summary.groups() {
+                body.push_str(&format!("<h2>{}</h2>", html_escape(group.heading)));
+                body.push_str(&html_totals_table(group.totals));
+            }
             html_document("Settlement summary", &body)
         }
         Format::Csv => {
             let mut out = String::from(
                 "group,key,count,succeeded,failed,amount_atomic,amount_unavailable,amount_overflows\n",
             );
-            for (label, groups) in [
-                ("network", &summary.by_network),
-                ("payer", &summary.by_payer),
-                ("day", &summary.by_day),
-            ] {
-                for (key, totals) in groups {
+            for group in summary.groups() {
+                for (key, totals) in group.totals {
                     out.push_str(&format!(
                         "{},{},{},{},{},{},{},{}\n",
-                        label,
+                        group.label,
                         csv_field(key),
                         totals.count,
                         totals.succeeded,
@@ -352,7 +385,7 @@ pub fn render_summary(summary: &Summary, format: Format) -> String {
         }
         Format::Text => {
             let mut out = format!(
-                "Records: {} | succeeded: {} | failed: {} | total atomic: {}\n\n",
+                "Records: {} | succeeded: {} | failed: {} | total atomic: {}\n",
                 summary.total.count,
                 summary.total.succeeded,
                 summary.total.failed,
@@ -360,23 +393,13 @@ pub fn render_summary(summary: &Summary, format: Format) -> String {
             );
             if summary.total.amount_overflows > 0 {
                 out.push_str(&format!(
-                    "WARNING: {} amount(s) exceeded u128::MAX and were NOT counted; total is incomplete.\n\n",
+                    "\nWARNING: {} amount(s) exceeded u128::MAX and were NOT counted; total is incomplete.\n",
                     summary.total.amount_overflows
                 ));
             }
-            out.push_str("By network:\n");
-            for (network, totals) in &summary.by_network {
-                out.push_str(&format!(
-                    "  {:<20} count={:<4} ok={:<4} fail={:<4} atomic={}\n",
-                    network, totals.count, totals.succeeded, totals.failed, totals.amount_atomic
-                ));
-            }
-            out.push_str("\nBy day:\n");
-            for (day, totals) in &summary.by_day {
-                out.push_str(&format!(
-                    "  {:<12} count={:<4} atomic={}\n",
-                    day, totals.count, totals.amount_atomic
-                ));
+            for group in summary.groups() {
+                out.push_str(&format!("\n{}:\n", group.heading));
+                out.push_str(&text_group_rows(&group));
             }
             out
         }
@@ -417,24 +440,11 @@ pub fn render_full_report(
                 ));
             }
             body.push_str(&html_summary_cards(summary));
-            body.push_str("<div class=\"cards\">");
-            body.push_str(&html_card(
-                "Errors",
-                &validation.errors.to_string(),
-                if validation.errors > 0 { "err" } else { "" },
-            ));
-            body.push_str(&html_card(
-                "Warnings",
-                &validation.warnings.to_string(),
-                if validation.warnings > 0 { "warn" } else { "" },
-            ));
-            body.push_str("</div>");
-            body.push_str("<h2>By network</h2>");
-            body.push_str(&html_totals_table(&summary.by_network));
-            body.push_str("<h2>By payer</h2>");
-            body.push_str(&html_totals_table(&summary.by_payer));
-            body.push_str("<h2>By day (UTC)</h2>");
-            body.push_str(&html_totals_table(&summary.by_day));
+            body.push_str(&html_findings_cards(validation.errors, validation.warnings));
+            for group in summary.groups() {
+                body.push_str(&format!("<h2>{}</h2>", html_escape(group.heading)));
+                body.push_str(&html_totals_table(group.totals));
+            }
             body.push_str("<h2>Validation findings</h2>");
             body.push_str(&html_issues_table(validation));
             html_document("x402 settlement report", &body)
@@ -484,13 +494,9 @@ fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> S
     };
 
     summary_row("total", "(all)", &summary.total);
-    for (label, groups) in [
-        ("network", &summary.by_network),
-        ("payer", &summary.by_payer),
-        ("day", &summary.by_day),
-    ] {
-        for (key, totals) in groups {
-            summary_row(label, key, totals);
+    for group in summary.groups() {
+        for (key, totals) in group.totals {
+            summary_row(group.label, key, totals);
         }
     }
 
@@ -507,10 +513,7 @@ fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> S
             String::new(),
             issue.index.to_string(),
             csv_field(issue.code),
-            csv_field(match issue.severity {
-                crate::validate::Severity::Error => "error",
-                crate::validate::Severity::Warning => "warning",
-            }),
+            csv_field(issue.severity.as_str()),
             csv_field(&issue.message),
         ]));
     }
@@ -1212,6 +1215,49 @@ mod tests {
         let text = render_summary(&summary, Format::Text);
         assert!(text.contains("Records: 1"));
         assert!(text.contains("eip155:1"));
+    }
+
+    #[test]
+    fn every_breakdown_is_rendered_by_every_format() {
+        // Text used to print networks and days only, while JSON, CSV and HTML
+        // printed payers as well — so the default view silently omitted one of
+        // the three groupings. All of them now iterate `Summary::groups()`.
+        let group = || Totals {
+            count: 1,
+            ..Totals::default()
+        };
+        let mut summary = Summary::default();
+        summary.by_network.insert("eip155:1".into(), group());
+        summary.by_payer.insert("0xabc".into(), group());
+        summary.by_day.insert("2026-11-17".into(), group());
+
+        let text = render_summary(&summary, Format::Text);
+        for heading in ["By network:", "By payer:", "By day (UTC):"] {
+            assert!(text.contains(heading), "{heading} missing from:\n{text}");
+        }
+        assert!(text.contains("0xabc"), "payer key missing from:\n{text}");
+        assert!(text.contains("2026-11-17"), "day key missing from:\n{text}");
+
+        let csv = render_summary(&summary, Format::Csv);
+        for label in ["network", "payer", "day"] {
+            assert!(
+                csv.contains(&format!("\n{label},")),
+                "no {label} row in:\n{csv}"
+            );
+        }
+
+        let html = render_summary(&summary, Format::Html);
+        for heading in ["By network", "By payer", "By day (UTC)"] {
+            assert!(html.contains(heading), "{heading} missing from the HTML");
+        }
+
+        // A breakdown with nothing in it is labelled rather than omitted: an
+        // absent section and an empty one mean different things to a reader.
+        let empty = render_summary(&Summary::default(), Format::Text);
+        assert!(
+            empty.contains("(no records)"),
+            "an empty breakdown must say so:\n{empty}"
+        );
     }
 
     #[test]
