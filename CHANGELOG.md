@@ -105,6 +105,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `policy` provenance field (serialized only when set), which is additive for
   readers of the JSON output.
 
+### Removed
+
+- **The calendar dependency.** `chrono` (RUSTSEC-2026-0543: unmaintained) is
+  gone: RFC 3339 parsing and UTC day bucketing now live in `src/time.rs`, and
+  the default build is six direct dependencies. The swap was measured before it
+  was adopted — the obvious replacement parses the Temporal ISO 8601 dialect,
+  which accepts `20261201T000000Z`, `+0800`, `+08` and even an out-of-range
+  `+24:00` offset, so taking it would have silently widened what `validate`
+  calls "not RFC 3339". The accepted set is instead pinned by 25 accepted and 39
+  rejected inputs in the module's tests, and the calendar arithmetic is checked
+  over a full 400-year Gregorian cycle in both directions. `deny.toml` no longer
+  ignores any advisory. Two edges are deliberate: a single space may still stand
+  in for `T` (RFC 3339 §5.6 note 6, which `chrono` also accepted), and second
+  `60` is accepted only at `:59` — `00:00:60Z`, which `chrono` accepted, is not
+  a leap second anywhere in the calendar. A third is new: because the offset is
+  applied before the day is named, a timestamp whose UTC day falls outside year
+  `0000`-`9999` is out of range rather than rendered as a five-digit or wrapped
+  year. The library grows one additive entry point (`time::parse_utc`); no
+  existing signature, CLI flag or output format changes. Recorded in RFC 0005.
+
 ### Fixed
 
 - Replay detection compared the raw nonce string, so it missed the replays it

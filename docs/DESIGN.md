@@ -77,7 +77,7 @@ SettleResponse {
 
 ## 四、技术方案
 
-- Rust 2021 edition，纯 std + `serde`/`serde_json`/`chrono`/`clap`/`base64`/`anyhow`；库内错误用手写的 `ReconcileError`（未引入 `thiserror`）。
+- Rust 2021 edition，纯 std + `serde`/`serde_json`/`clap`/`anyhow`/`base64`/`sha2`；库内错误用手写的 `ReconcileError`（未引入 `thiserror`），RFC 3339 解析与 UTC 日期换算也自带（`src/time.rs`，未引入日历库）。
 - 库 + CLI 双层：`src/lib.rs` 暴露可复用 API，`src/main.rs` 是 clap CLI。
 - 金额一律 `u128` 原子单位；展示时才按 decimals 转字符串（不用浮点）。
 - 输入支持 JSON 数组 / JSONL / 单个对象 / `-`（stdin）。

@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::model::{normalize_address, SettlementRecord};
+use crate::time::parse_utc;
 
 /// Totals for one grouping key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -90,8 +90,8 @@ pub fn summarize(records: &[SettlementRecord]) -> Summary {
         let day = record
             .timestamp
             .as_deref()
-            .and_then(|ts| DateTime::parse_from_rfc3339(ts.trim()).ok())
-            .map(|dt| dt.with_timezone(&Utc).format("%Y-%m-%d").to_string())
+            .and_then(|ts| parse_utc(ts.trim()))
+            .map(|date| date.to_string())
             .unwrap_or_else(|| "(unknown)".into());
         summary.by_day.entry(day).or_default().add(record);
     }

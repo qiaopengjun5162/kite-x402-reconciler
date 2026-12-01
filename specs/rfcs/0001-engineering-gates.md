@@ -78,3 +78,8 @@ in `deny.toml` so the gate is green without hiding the risk. Migrating the
 dependency changes the release binary and the "six dependencies" claim, so it
 is intentionally a separate change — do not fold it into this RFC's commit.
 
+**Resolved by [RFC 0005](0005-owning-the-rfc3339-grammar.md).** The dependency
+was removed rather than replaced: the same measurement that made a swap look
+easy showed that the obvious replacement parses a looser dialect and would have
+widened what `validate` accepts. `deny.toml` no longer ignores any advisory.
+

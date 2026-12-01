@@ -124,7 +124,7 @@ The server binds loopback only and has **no authentication** — do not expose i
 to a LAN or a public interface. It makes no outbound requests, and the page has
 no external CSS/JS/fonts. Every analysis is performed by the same library
 functions the CLI calls; the browser is only a shell. A normal build (no
-`--features web`) remains a seven-dependency, single-binary CLI.
+`--features web`) remains a six-dependency, single-binary CLI.
 
 ## Feeding real x402 data
 
@@ -176,8 +176,14 @@ case. A blank nonce counts as absent, not as a nonce shared by every record.
 | `invalid-transaction` | warning | Hash is not `0x` + 64 hex |
 | `zero-amount` | warning | Successful settlement with amount 0 |
 | `invalid-payer` | warning | Payer is not `0x` + 40 hex |
-| `invalid-timestamp` | warning | Timestamp is not RFC 3339 |
+| `invalid-timestamp` | warning | Timestamp is not RFC 3339 [^ts] |
 | `network-not-allowed` | error | Network is outside the policy's `networks` allowlist (only a policy emits this) |
+
+[^ts]: A timestamp is accepted when it has a full date, a time with seconds, and
+a `Z` or `±HH:MM` offset; a single space may stand in for `T`. Offsets without a
+colon (`+0800`), an offset hour of 24, the basic format (`20261201T000000Z`) and
+a missing seconds field are rejected, as are impossible dates. Second `60` is
+accepted only at `:59`, where a leap second can occur, and is bucketed with it.
 
 Every code above can be retuned by a policy's `rules` map (`error`, `warning` or
 `off`). The severity column is the built-in default, i.e. what a run without a

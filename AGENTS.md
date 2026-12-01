@@ -6,8 +6,9 @@ add dependencies deliberately removed.
 
 ## Product invariants (do not violate)
 
-- **Offline, zero-network, single binary.** The default build has seven direct
-  dependencies (the seventh is `sha2`, used only for the policy digest). The
+- **Offline, zero-network, single binary.** The default build has six direct
+  dependencies; the most recent addition, `sha2`, serves only the policy digest,
+  and timestamps are parsed by `src/time.rs` rather than by a calendar crate. The
   optional `web` feature is a *shell*, off by default; it
   must never duplicate validation or money logic — every endpoint calls the
   same library functions as the CLI.

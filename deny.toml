@@ -1,5 +1,5 @@
 # cargo-deny policy: machine-verifiable supply chain for a tool whose pitch is
-# "seven dependencies, single binary, offline". Adapted from Tyr Chen's
+# "six dependencies, single binary, offline". Adapted from Tyr Chen's
 # rust-lib-template, trimmed to what this project actually needs.
 
 [graph]
@@ -7,14 +7,10 @@ all-features = true
 
 [advisories]
 yanked = "warn"
-# RUSTSEC-2026-0543: chrono is unmaintained (all versions). We use only two
-# stable APIs (RFC3339 parse + UTC date formatting) in two modules. Migrating
-# to jiff is the right long-term fix but changes the dependency set and the
-# release binary, so it is intentionally deferred to its own change rather
-# than smuggled into an engineering-gates commit. Tracked in specs/rfcs/0001.
-ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "chrono used only for RFC3339 parse + UTC date format; migration to jiff planned as a separate dependency change" },
-]
+# No advisories are ignored. RUSTSEC-2026-0543 (chrono, unmaintained) used to
+# be exempted here; the calendar dependency was removed instead, so the ignore
+# list is empty on purpose — an entry here should be a last resort, not a habit.
+ignore = []
 
 [licenses]
 # The crate itself is Apache-2.0; these are the SPDX identifiers permitted in

@@ -14,6 +14,7 @@ pub mod model;
 pub mod policy;
 pub mod reconcile;
 pub mod report;
+pub mod time;
 pub mod validate;
 
 /// Optional local web UI. Compiled only with the `web` feature; the default

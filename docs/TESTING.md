@@ -61,6 +61,7 @@ well-formed value was *not* flagged.
 | `model` (unit) | CAIP-2 valid/invalid forms, namespace/reference split, facilitator camelCase aliases, record round-trip, `u128` amount parse (missing/invalid) |
 | `ingest` (unit) | JSON array / single object / JSONL, blank lines, empty input, malformed input, base64 `PAYMENT-RESPONSE`, `paymentResponse` envelope, file input |
 | `validate` (unit) | success/reason consistency, network, amount, tx hash, payer, timestamp, duplicate transaction, replayed nonce (same vs different payer), empty batch |
+| `time` (unit) | the accepted and rejected timestamp grammars as two pinned tables (25 / 39 inputs, with the UTC day each accepted input must produce), epoch origin, `civil_from_days` ↔ `days_from_civil` round trip over a full 400-year Gregorian cycle, strictly increasing day indices, negative day indices through the public parser, fractional seconds never moving the day |
 | `reconcile` (unit) | totals and group-by, failed/invalid amounts excluded, `format_atomic` exactness and boundaries |
 | `report` (unit) | RFC 4180 CSV escaping, format parsing, validation/summary/record rendering in text/JSON/CSV |
 | `policy` (unit) | defaults and canonical form, digest formatting-insensitivity vs meaning-sensitivity plus one pinned vector, unknown code/key/version/network rejection, `off` suppression and counter recomputation, promote/demote, allowlist findings (and no double-report on a malformed network), stable ordering, provenance, preview counts |

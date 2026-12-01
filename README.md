@@ -99,7 +99,7 @@ cargo run --release --features web -- serve
 ```
 
 It binds loopback only, has no authentication, and makes no outbound requests.
-The default build is unchanged: seven dependencies, one binary, no server.
+The default build is unchanged: six dependencies, one binary, no server.
 
 ## Two-ledger reconciliation
 

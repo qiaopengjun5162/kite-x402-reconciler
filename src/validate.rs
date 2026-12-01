@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::DateTime;
 use serde::Serialize;
 
 use crate::model::{normalize_address, normalize_hash, normalize_nonce, SettlementRecord};
 use crate::policy::PolicyProvenance;
+use crate::time::parse_utc;
 
 /// Code for a settlement whose network is outside the policy allowlist.
 ///
@@ -286,7 +286,7 @@ pub fn validate_all(records: &[SettlementRecord]) -> ValidationReport {
 
         // Timestamp, when present.
         if let Some(ts) = &record.timestamp {
-            if DateTime::parse_from_rfc3339(ts.trim()).is_err() {
+            if parse_utc(ts.trim()).is_none() {
                 report.push(Issue {
                     index,
                     code: "invalid-timestamp",
@@ -709,6 +709,29 @@ mod tests {
         assert!(
             !report.issues.iter().any(|i| i.code == "invalid-timestamp"),
             "a padded RFC 3339 timestamp must validate, like other padded fields"
+        );
+    }
+
+    #[test]
+    fn a_second_of_sixty_is_only_a_leap_second_at_the_end_of_a_minute() {
+        // Pinned at the validator, not just in `time`, because this is the one
+        // accepted-set change a user can see: `00:00:60Z` used to pass.
+        let mut leap = record("eip155:1", &format!("0x{}", "c".repeat(64)), Some("1"));
+        leap.timestamp = Some("2026-11-17T23:59:60Z".into());
+        let mut not_leap = record("eip155:1", &format!("0x{}", "d".repeat(64)), Some("1"));
+        not_leap.timestamp = Some("2026-11-17T00:00:60Z".into());
+
+        let report = validate_all(&[leap, not_leap]);
+        let flagged: Vec<usize> = report
+            .issues
+            .iter()
+            .filter(|i| i.code == "invalid-timestamp")
+            .map(|i| i.index)
+            .collect();
+        assert_eq!(
+            flagged,
+            vec![1],
+            "only the timestamp that cannot be a leap second is flagged"
         );
     }
 

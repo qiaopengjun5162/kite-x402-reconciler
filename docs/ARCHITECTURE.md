@@ -14,6 +14,7 @@ src/lib.rs         public library API + sample_records()
   ├─ policy.rs     audit policy artifact: canonical form, sha256 identity, severity/net allowlist
   ├─ changeset.rs  two policies compared by meaning: tighten/loosen verdict + change identity
   ├─ gate.rs       --fail-on threshold -> process exit status
+  ├─ time.rs       strict RFC 3339 parse -> UTC calendar day, no calendar dependency
   ├─ report.rs     render ValidationReport / Summary / diff / records as text|json|csv|html
   └─ web.rs        [feature = "web"] local-only axum shell + embedded HTML page
 ```
@@ -90,7 +91,7 @@ run it as a pure function of two files.
    caches. `cargo test --offline` works after the first fetch.
 
 6. **Optional, local-only web shell.** `web.rs` is behind the non-default `web`
-   feature, so the normal CLI keeps its seven dependencies and single binary.
+   feature, so the normal CLI keeps its six dependencies and single binary.
    When enabled it binds `127.0.0.1` only (no `--host` flag, no auth, no CORS)
    and embeds its page at compile time. This keeps the browser view a
    convenience layer, never a new deployment surface.
