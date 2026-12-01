@@ -40,6 +40,7 @@ summary{cursor:pointer;font-weight:600}
 pre{white-space:pre-wrap;word-break:break-all;font:12px/1.5 ui-monospace,Menlo,monospace;color:#4b5563;margin:10px 0 2px}
 .empty{color:#6b7280;font-style:italic}
 .hint{color:#6b7280;font-size:12px;margin:4px 0 12px}
+.note{background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;margin:12px 0;color:#92400e}
 </style>
 </head>
 <body>
@@ -175,12 +176,24 @@ function renderReport(data) {
 
 function renderDiff(d) {
   clear($('result')); showError('');
+  // The payload is JSON, so it has no methods on it: `LedgerDiff::errors` is a
+  // Rust method, and calling it here throws "... is not a function" at runtime,
+  // which the click handler below turns into an error banner instead of a diff.
+  // The rule is restated over the four finding lists it is made of.
+  const errors = d.amount_mismatch.length + d.network_mismatch.length
+    + d.only_local.length + d.only_facilitator.length;
   const cards = el('div', 'cards');
   card(cards, '配对成功', d.matched, 'ok');
-  card(cards, '差异', d.errors(), d.errors() ? 'err' : '');
+  card(cards, '差异', errors, errors ? 'err' : '');
   card(cards, '仅本地', d.only_local.length, 'warn');
   card(cards, '仅 facilitator', d.only_facilitator.length, 'warn');
   $('result').appendChild(cards);
+  // A successful record without a transaction hash cannot be paired, so it
+  // leaves the comparison silently — the one gap the cards above do not show.
+  if (d.skipped_unidentified) {
+    $('result').appendChild(el('p', 'note',
+      '注意：有 ' + d.skipped_unidentified + ' 笔成功记录没有交易哈希，未参与对账。'));
+  }
   const pairs = [
     ['金额不符', d.amount_mismatch, (x) => [x.transaction, x.local_amount, x.facilitator_amount], ['交易哈希', '本地金额', '网关金额']],
     ['网络不符', d.network_mismatch, (x) => [x.transaction, x.local_network, x.facilitator_network], ['交易哈希', '本地网络', '网关网络']],

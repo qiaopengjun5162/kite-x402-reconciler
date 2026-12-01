@@ -192,6 +192,96 @@ mod tests {
         assert!(!INDEX_HTML.contains("innerHTML"));
     }
 
+    /// The text of one page function, from its `function name(` to the start of
+    /// the next one.
+    ///
+    /// Scoping the scan to a function matters: the page has an unrelated local
+    /// named `d` elsewhere, and a whole-file scan reads that as a payload
+    /// reference and makes this test fail for the wrong reason.
+    fn page_function(name: &str) -> &'static str {
+        let start = INDEX_HTML
+            .find(&format!("function {name}("))
+            .unwrap_or_else(|| panic!("the page no longer defines {name}"));
+        let rest = &INDEX_HTML[start..];
+        let end = rest[1..]
+            .find("\nfunction ")
+            .map_or(rest.len(), |at| at + 1);
+        &rest[..end]
+    }
+
+    /// Every `root.name` reference inside `body`, and whether it is followed by
+    /// `(` — i.e. used as a function call.
+    ///
+    /// A hand-written scan rather than a regex: the reference shape is fixed
+    /// (`s.total`, `d.matched`), and the alternative is a dependency for one
+    /// test. `issues.` and similar are skipped by requiring the root to start a
+    /// token rather than end one.
+    fn page_references(body: &str, root: &str) -> Vec<(String, bool)> {
+        let marker = format!("{root}.");
+        let mut out = Vec::new();
+        for (start, _) in body.match_indices(&marker) {
+            let continues_a_word = body[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            if continues_a_word {
+                continue;
+            }
+            let rest = &body[start + marker.len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                continue;
+            }
+            out.push((name.clone(), rest[name.len()..].starts_with('(')));
+        }
+        out
+    }
+
+    #[test]
+    fn the_page_reads_the_payload_as_data() {
+        // The page is plain JS over the JSON the endpoints return, so a payload
+        // field is reachable and a Rust method is not. `LedgerDiff::errors`
+        // reads exactly like a field and calling it throws "... is not a
+        // function" in the browser, where the click handler swallows it into an
+        // error banner — so the reconciliation view drew nothing while every
+        // test here stayed green, because they assert on the response and not
+        // on whether it can be drawn.
+        //
+        // Comments are not stripped before scanning, deliberately: a comment
+        // naming a payload field is a claim about the payload, and a stale one
+        // is exactly how the bug above survived review.
+        let ledger = json!(sample_records()).to_string();
+        let payload = serde_json::to_value(build_report(&ledger).expect("sample parses"))
+            .expect("serializes");
+        let pair = json!({ "local": ledger, "facilitator": ledger }).to_string();
+        let diff =
+            serde_json::to_value(build_diff(&pair).expect("sample parses")).expect("serializes");
+
+        let report_view = page_function("renderReport");
+        let diff_view = page_function("renderDiff");
+        for (root, body, object) in [
+            ("s", report_view, &payload["summary"]),
+            ("v", report_view, &payload["validation"]),
+            ("d", diff_view, &diff),
+        ] {
+            let references = page_references(body, root);
+            assert!(!references.is_empty(), "the page should use `{root}.`");
+            for (name, called) in references {
+                assert!(
+                    !called,
+                    "the page calls `{root}.{name}()`; the payload is JSON, so that throws at runtime"
+                );
+                assert!(
+                    object.get(name.as_str()).is_some(),
+                    "the page reads `{root}.{name}`, which the payload does not carry"
+                );
+            }
+        }
+    }
+
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

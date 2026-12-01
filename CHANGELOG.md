@@ -143,6 +143,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The **two-ledger view of the local web UI rendered nothing**. The page called
+  `d.errors()` on the JSON payload, which is data and carries no methods, so
+  every reconcile click threw `d.errors is not a function` and the click
+  handler turned that into an error banner. The count is now computed from the
+  four finding lists — the same rule `LedgerDiff::errors` gates on — and the
+  view also announces successful records skipped for lack of a transaction
+  hash, which is the one gap the cards cannot show. A test now reads the page's
+  references against the real payload, so a field the endpoint does not carry,
+  or a method call on a payload object, fails in CI instead of in the browser.
+
 - `summary --format text` never printed the by-payer breakdown. JSON, CSV and
   HTML all carried it, so a reader of the default view saw two of the three
   groupings and nothing said the third existed — on a ledger with several
