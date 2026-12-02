@@ -19,7 +19,6 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::diff::{reconcile as reconcile_ledgers, LedgerDiff};
 use crate::ingest::parse_records;
@@ -129,11 +128,14 @@ fn build_diff(text: &str) -> Result<LedgerDiff, BadRequest> {
     Ok(reconcile_ledgers(&local, &facilitator))
 }
 
-async fn report_json(body: Bytes) -> Result<Json<Value>, BadRequest> {
+async fn report_json(body: Bytes) -> Result<Json<ReportPayload>, BadRequest> {
     let payload = build_report(&text_of(&body)?)?;
-    let value = serde_json::to_value(payload)
-        .map_err(|err| BadRequest(format!("failed to serialize report: {err}")))?;
-    Ok(Json(value))
+    // Serialize the struct directly, as the CLI does. Routing it through
+    // serde_json::Value would force every u128 into a number slot that tops out
+    // at u64, so a valid atomic amount above 2^64 became HTTP 400 here while
+    // `summary --format json` printed it in full. One serialization path for
+    // both front ends keeps their answers identical.
+    Ok(Json(payload))
 }
 
 async fn report_html(body: Bytes) -> Result<Html<String>, BadRequest> {
@@ -295,8 +297,26 @@ mod tests {
         let value = runtime()
             .block_on(report_json(ledger))
             .expect("valid ledger");
-        assert_eq!(value.0["summary"]["total"]["count"], 4);
-        assert_eq!(value.0["validation"]["errors"], 2);
+        let value = serde_json::to_value(&value.0).expect("serializes");
+        assert_eq!(value["summary"]["total"]["count"], 4);
+        assert_eq!(value["validation"]["errors"], 2);
+    }
+
+    #[test]
+    fn json_endpoint_keeps_an_amount_larger_than_u64() {
+        // u128 is the ledger's amount type; a settlement above u64::MAX is
+        // valid input. The CLI prints it exactly, so the browser must too —
+        // routing the payload through serde_json::Value used to fail here,
+        // because Value only holds numbers up to u64.
+        let ledger = Bytes::from_static(br#"[{"success":true,"transaction":"0x1","network":"eip155:1","amount":"18446744073709551616"}]"#);
+        let value = runtime()
+            .block_on(report_json(ledger))
+            .expect("a u128 amount must not fail the report endpoint");
+        let body = serde_json::to_string(&value.0).expect("serializes");
+        assert!(
+            body.contains("\"amount_atomic\":18446744073709551616"),
+            "the exact u128 amount must survive serialization: {body}"
+        );
     }
 
     #[test]

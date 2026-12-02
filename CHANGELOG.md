@@ -143,6 +143,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The web `/api/report` endpoint **rejected a valid large amount**. It routed
+  the report through `serde_json::Value`, whose number slot tops out at `u64`,
+  so a settlement above `2^64` became HTTP 400 while `summary --format json`
+  printed the same amount in full — breaking the promise that a browser user
+  and a CLI user get the same answer from the same bytes. The endpoint now
+  serializes the payload struct directly, the same path the CLI uses. No change
+  to the JSON schema or to any other endpoint.
+
 - A **leap second in the middle of the day was accepted**. The RFC 3339 grammar
   checked only that the wall-clock minute was `:59`, so `12:59:60Z` parsed as a
   valid timestamp even though a leap second is the last second of a *UTC* day.
