@@ -142,19 +142,22 @@ pub fn parse_utc(input: &str) -> Option<UtcDate> {
     if hour > 23 || minute > 59 || second > 60 {
         return None;
     }
-    // `time-second` may be 60 only for a leap second, and a leap second is the
-    // last second of a minute (RFC 3339 §5.7). It is bucketed with :59 because
-    // both belong to the same day; what matters here is the UTC date.
-    if second == 60 && minute != 59 {
-        return None;
-    }
-
     let days = days_from_civil(year as i64, month as i64, day as i64);
     let local_seconds =
         days * 86_400 + (hour as i64) * 3_600 + (minute as i64) * 60 + second.min(59) as i64;
+    let utc_seconds = local_seconds - offset_seconds as i64;
+    // `time-second` may be 60 only for a leap second, and a leap second is the
+    // last second of a *UTC* day (RFC 3339 §5.7): `23:59:60Z`, or that instant
+    // shifted into a zone offset. Testing the wall-clock minute instead lets
+    // `12:59:60Z` through, which is not a leap second at all. `second.min(59)`
+    // maps a leap second onto 23:59:59, i.e. 86399 seconds into the UTC day;
+    // `rem_euclid` handles offsets that push the instant into an adjacent day.
+    if second == 60 && utc_seconds.rem_euclid(86_400) != 86_399 {
+        return None;
+    }
     // `div_euclid`, not `/`: timestamps before 1970 are negative and truncating
     // division would round them toward zero, i.e. into the next day.
-    let utc_days = (local_seconds - offset_seconds as i64).div_euclid(86_400);
+    let utc_days = utc_seconds.div_euclid(86_400);
     let (year, month, day) = civil_from_days(utc_days);
     // The offset is applied before the day is named, so a timestamp at the very
     // edge of the four-digit range can land outside it: year 0000 on the first
@@ -298,6 +301,12 @@ mod tests {
         "2026-12-01T00:60:00Z",
         "2026-12-01T00:00:61Z",
         "2026-12-01T00:00:60Z",
+        // A leap second is the last second of a UTC day, so the local time
+        // must land on 23:59 UTC after the offset is applied — not merely on
+        // :59 in the wall clock the export happened to use.
+        "2026-11-17T12:59:60Z",
+        "2026-12-01T00:59:60Z",
+        "2026-12-01T18:59:60+05:00",
         "2026-12-01T00:00:00Z ",
         "+2026-12-01T00:00:00Z",
         "2026-1-01T00:00:00Z",

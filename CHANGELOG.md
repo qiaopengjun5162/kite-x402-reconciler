@@ -143,6 +143,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A **leap second in the middle of the day was accepted**. The RFC 3339 grammar
+  checked only that the wall-clock minute was `:59`, so `12:59:60Z` parsed as a
+  valid timestamp even though a leap second is the last second of a *UTC* day.
+  The check now applies the offset first and requires the instant to land on
+  `23:59:59` UTC; `23:59:60Z` and `1990-12-31T15:59:60-08:00` remain accepted,
+  while `12:59:60Z`, `00:59:60Z` and `18:59:60+05:00` are rejected. No dependency
+  or output format changes; only the set of timestamps `validate` calls valid.
+  RFC 0005 records the corrected rule.
+
 - `policy check --input` **under-reported what a policy silences** when an
   allowlist finding was switched off by a rule. The preview counts suppressed
   findings so a policy cannot hide a check behind a zero net change, but it

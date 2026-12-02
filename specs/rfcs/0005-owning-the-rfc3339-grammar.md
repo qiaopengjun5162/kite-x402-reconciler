@@ -82,9 +82,14 @@ Two tolerances are kept deliberately, each one written down where it is tested:
    `chrono` accepted it. Generic datetime formatters emit that form, and the day
    bucket is identical — rejecting it would only add warnings to previously
    clean ledgers.
-2. **Second `60` is accepted only at `:59`**, and is bucketed with `59`, since
-   a leap second extends the last second of a minute. `chrono` accepted
-   `00:00:60Z`; that is a string RFC 3339's leap-second rules do not allow.
+2. **Second `60` is accepted only for a leap second**, i.e. when the instant
+   lands on `23:59:59` UTC after the offset is applied, and it is bucketed with
+   `59`. `chrono` accepted `00:00:60Z`; that is a string RFC 3339's leap-second
+   rules do not allow. An earlier version of this grammar checked only that the
+   wall-clock minute was `:59`, which let `12:59:60Z` through — not a leap
+   second anywhere. The check is on the UTC second-of-day (86399), so a zone
+   offset shifts the leap second point correctly: `1990-12-31T15:59:60-08:00`
+   is accepted and `18:59:60+05:00` is not.
 
 One rule is new rather than inherited: the **UTC day has to stay four digits**.
 The offset is applied *before* the day is named, so `0000-01-01T00:00:00+23:59`
