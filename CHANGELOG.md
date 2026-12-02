@@ -143,6 +143,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `policy check --input` **under-reported what a policy silences** when an
+  allowlist finding was switched off by a rule. The preview counts suppressed
+  findings so a policy cannot hide a check behind a zero net change, but it
+  counted only the validator's findings; `network-not-allowed` is added by the
+  policy *after* validation, so `networks: [...]` together with
+  `rules: {"network-not-allowed": "off"}` reported `silenced: 0` while quietly
+  dropping an error. The allowlist findings now have one generator, used both
+  by the judgement and by the preview, and the suppression count covers both
+  sets. Text and JSON previews carry the corrected number; no command's
+  pass/fail verdict changes.
+
 - CSV exports could **execute a formula supplied by a counterpart**. Quoting a
   field per RFC 4180 does not stop Excel or Sheets from evaluating a cell whose
   first character is `=`, `+`, `-` or `@`; a payer or network is arbitrary text

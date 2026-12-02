@@ -204,6 +204,37 @@ impl Policy {
         self.rules.get(code).copied()
     }
 
+    /// Findings the allowlist adds for records outside its scope.
+    ///
+    /// Both [`Policy::apply`] and [`PolicyCheck::new`] need this exact set: the
+    /// former to add it before overrides, the latter to count what a rule
+    /// silences. Generating it in one place keeps a preview from disagreeing
+    /// with the judgement it previews.
+    fn allowlist_findings(&self, records: &[SettlementRecord]) -> Vec<Issue> {
+        if self.networks.is_empty() {
+            return Vec::new();
+        }
+        records
+            .iter()
+            .enumerate()
+            .filter_map(|(index, record)| {
+                let network = record.network_id();
+                // A malformed network is already an `invalid-network` error;
+                // membership in a list of valid identifiers is not a question
+                // that can be asked of it.
+                if !network.is_valid() || self.allows_network(network.as_str()) {
+                    return None;
+                }
+                Some(Issue {
+                    index,
+                    code: NETWORK_NOT_ALLOWED,
+                    severity: Severity::Error,
+                    message: format!("network {network} is not in the policy allowlist"),
+                })
+            })
+            .collect()
+    }
+
     /// Apply this policy to an already-validated report.
     ///
     /// Three things happen, in this order:
@@ -225,22 +256,9 @@ impl Policy {
         let provenance = report.policy;
         let mut issues = report.issues;
 
-        if !self.networks.is_empty() {
-            for (index, record) in records.iter().enumerate() {
-                let network = record.network_id();
-                // A malformed network is already an `invalid-network` error;
-                // membership in a list of valid identifiers is not a question
-                // that can be asked of it.
-                if !network.is_valid() || self.allows_network(network.as_str()) {
-                    continue;
-                }
-                issues.push(Issue {
-                    index,
-                    code: NETWORK_NOT_ALLOWED,
-                    severity: Severity::Error,
-                    message: format!("network {network} is not in the policy allowlist"),
-                });
-            }
+        let allowlist = self.allowlist_findings(records);
+        if !allowlist.is_empty() {
+            issues.extend(allowlist);
             // Stable sort by record index: the findings stay in ledger order,
             // and an added finding lands next to the record it belongs to.
             issues.sort_by_key(|issue| issue.index);
@@ -361,10 +379,13 @@ impl PolicyCheck {
         let judged = policy.apply(records, plain.clone());
         // Count actual suppressions rather than a net difference: a policy that
         // silences one finding and adds another nets to zero but is not a
-        // no-op, and the operator needs to see the first number.
+        // no-op, and the operator needs to see the first number. Both sets of
+        // findings matter here — the validator's *and* the ones the allowlist
+        // adds after validation — because a rule can silence either.
         let silenced = plain
             .issues
             .iter()
+            .chain(policy.allowlist_findings(records).iter())
             .filter(|issue| policy.rule_for(issue.code) == Some(Rule::Off))
             .count();
         Self {
@@ -856,6 +877,38 @@ mod tests {
             }
         );
         assert_eq!(check.silenced, 1, "the suppressed warning must be reported");
+        assert!(!check.fails_gate);
+    }
+
+    #[test]
+    fn check_counts_allowlist_findings_that_a_rule_silences() {
+        // The allowlist adds `network-not-allowed` *after* validation, and a
+        // rule then suppresses it. Both counts stay at zero, so without this
+        // number the preview looks like a no-op — exactly the failure mode
+        // `silenced` exists to expose.
+        let records = vec![record(&tx('a'), "eip155:2424")];
+        let policy =
+            parse(r#"{"version":1,"networks":["eip155:1"],"rules":{"network-not-allowed":"off"}}"#);
+        let check = PolicyCheck::new(&policy, &records, FailOn::Error);
+
+        assert_eq!(
+            check.without_policy,
+            Counts {
+                errors: 0,
+                warnings: 0
+            }
+        );
+        assert_eq!(
+            check.with_policy,
+            Counts {
+                errors: 0,
+                warnings: 0
+            }
+        );
+        assert_eq!(
+            check.silenced, 1,
+            "an allowlist finding suppressed by a rule must be counted"
+        );
         assert!(!check.fails_gate);
     }
 
