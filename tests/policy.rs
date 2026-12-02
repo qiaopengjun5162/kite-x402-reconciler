@@ -434,6 +434,77 @@ fn report_records_the_policy_in_every_audit_format() {
         html.contains("gate error"),
         "the threshold is part of the audit trail"
     );
+    assert!(
+        html.contains(policy.path()),
+        "HTML names the digest but not the file it came from: {html}"
+    );
+}
+
+/// CSV is the format a spreadsheet or an audit importer reads. A finding row
+/// that carries no policy digest is a finding nobody can reproduce: the same
+/// ledger under a different rule set looks identical once it is in the import.
+#[test]
+fn csv_artifacts_name_the_policy_that_judged_them() {
+    let policy = Fixture::new("csv-policy", r#"{"version":1,"gate":{"fail_on":"error"}}"#);
+    let digest = digest_of(&stdout_text(&run(&["policy", "show", policy.path()], None)));
+    let source = policy.path();
+    let local = Fixture::new("csv-local", CLEAN_LEDGER);
+    let other = CLEAN_LEDGER.replace("cccc", "eeee");
+    let facilitator = Fixture::new("csv-facilitator", &other);
+
+    // `validate` and `report` both produce finding rows, through two different
+    // renderers. `reconcile` produces a different row shape again. All three
+    // are judged under the same artifact, so all three must say which one.
+    for (name, output) in [
+        (
+            "validate",
+            stdout_text(&run(
+                &[
+                    "validate", "--policy", source, "--input", "-", "--format", "csv",
+                ],
+                Some(CLEAN_LEDGER),
+            )),
+        ),
+        (
+            "report",
+            stdout_text(&run(
+                &[
+                    "report", "--policy", source, "--input", "-", "--format", "csv",
+                ],
+                Some(CLEAN_LEDGER),
+            )),
+        ),
+        (
+            "reconcile",
+            stdout_text(&run(
+                &[
+                    "reconcile",
+                    "--policy",
+                    source,
+                    "--local",
+                    local.path(),
+                    "--facilitator",
+                    facilitator.path(),
+                    "--format",
+                    "csv",
+                ],
+                None,
+            )),
+        ),
+    ] {
+        assert!(
+            output.contains(&digest),
+            "{name} CSV carries no policy digest:\n{output}"
+        );
+        assert!(
+            output.contains(source),
+            "{name} CSV carries no policy source:\n{output}"
+        );
+        assert!(
+            output.contains("error"),
+            "{name} CSV carries no resolved gate:\n{output}"
+        );
+    }
 }
 
 #[test]

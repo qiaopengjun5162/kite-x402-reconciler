@@ -774,9 +774,13 @@ fn cli_reconcile_network_mismatch_is_a_finding_in_all_formats() {
     let rows: Vec<&str> = csv_body.lines().collect();
     assert_eq!(
         rows[0],
-        "section,transaction,local_amount,facilitator_amount,network,facilitator_network,payer"
+        "section,transaction,local_amount,facilitator_amount,network,facilitator_network,payer,policy_digest,policy_gate,policy_source"
     );
     assert!(rows[1].starts_with("network_mismatch,0xAA,,,"), "{rows:?}");
+    assert!(
+        rows[1].ends_with(",,,"),
+        "a run without a policy must not claim one: {rows:?}"
+    );
     assert_eq!(rows.len(), 2);
 }
 

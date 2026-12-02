@@ -60,6 +60,40 @@ fn to_json_pretty<T: Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string_pretty(value).expect("serialization to string cannot fail")
 }
 
+/// Assemble one RFC 4180 row from already-escaped fields.
+///
+/// One join for every CSV renderer: a hand-written `format!` per renderer was
+/// another place to forget a trailing comma when a column was added.
+fn csv_row(fields: &[String]) -> String {
+    let mut line = fields.join(",");
+    line.push('\n');
+    line
+}
+
+/// The policy columns appended to every machine-facing CSV.
+///
+/// Appended rather than inserted so a consumer reading the original leading
+/// columns by position keeps working. A provenance-free artifact leaves them
+/// empty, which is distinct from claiming a policy.
+const POLICY_CSV_COLUMNS: &str = ",policy_digest,policy_gate,policy_source";
+
+/// The three policy cells for one CSV row, in [`POLICY_CSV_COLUMNS`] order.
+fn policy_csv_fields(provenance: Option<&PolicyProvenance>) -> [String; 3] {
+    match provenance {
+        Some(policy) => [
+            csv_field(&policy.digest),
+            csv_field(policy.gate.as_str()),
+            csv_field(policy.source.as_deref().unwrap_or("")),
+        ],
+        None => [String::new(), String::new(), String::new()],
+    }
+}
+
+/// Append the policy cells to one already-escaped CSV row.
+fn with_policy_csv(fields: &mut Vec<String>, provenance: Option<&PolicyProvenance>) {
+    fields.extend(policy_csv_fields(provenance));
+}
+
 /// One line naming the policy an artifact was judged under.
 ///
 /// The digest is the point: "clean" is only meaningful together with the rules
@@ -70,6 +104,25 @@ fn policy_line(provenance: &PolicyProvenance) -> String {
         line.push_str(&format!("  source={source}"));
     }
     line
+}
+
+/// The same three facts in an HTML paragraph, shared by all three HTML views.
+///
+/// `validate --format html` used to print only the digest and the gate. A
+/// reviewer looking at that file could verify *which rules* ran but not find
+/// the file they came from — the one fact that makes the digest actionable.
+fn html_policy(provenance: &PolicyProvenance) -> String {
+    let mut out = format!(
+        "<p class=\"sub\">Policy <code>{}</code> · gate {}",
+        html_escape(&provenance.digest),
+        html_escape(provenance.gate.as_str())
+    );
+    if let Some(source) = &provenance.source {
+        out.push_str(&format!(" · {}</p>", html_escape(source)));
+    } else {
+        out.push_str("</p>");
+    }
+    out
 }
 
 /// Escape a value before embedding it in HTML.
@@ -301,26 +354,32 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                 report.checked
             ));
             if let Some(policy) = &report.policy {
-                body.push_str(&format!(
-                    "<p class=\"sub\">Policy <code>{}</code> · gate {}</p>",
-                    html_escape(&policy.digest),
-                    html_escape(policy.gate.as_str())
-                ));
+                body.push_str(&html_policy(policy));
             }
             body.push_str(&html_findings_cards(report.errors, report.warnings));
             body.push_str(&html_issues_table(report));
             html_document("Validation report", &body)
         }
         Format::Csv => {
-            let mut out = String::from("index,code,severity,message\n");
+            let mut out = format!("index,code,severity,message{POLICY_CSV_COLUMNS}\n");
             for issue in &report.issues {
-                out.push_str(&format!(
-                    "{},{},{},{}\n",
-                    issue.index,
+                let mut fields = vec![
+                    issue.index.to_string(),
                     csv_field(issue.code),
                     csv_field(issue.severity.as_str()),
-                    csv_field(&issue.message)
-                ));
+                    csv_field(&issue.message),
+                ];
+                with_policy_csv(&mut fields, report.policy.as_ref());
+                out.push_str(&csv_row(&fields));
+            }
+            // A clean ledger has no finding rows, which used to leave a CSV
+            // containing nothing but a header — indistinguishable from a run
+            // under no policy at all. One row with empty finding fields keeps
+            // the verdict attributable.
+            if report.issues.is_empty() && report.policy.is_some() {
+                let mut fields = vec![String::new(), String::new(), String::new(), String::new()];
+                with_policy_csv(&mut fields, report.policy.as_ref());
+                out.push_str(&csv_row(&fields));
             }
             out
         }
@@ -432,12 +491,7 @@ pub fn render_full_report(
             let mut body = String::from("<h1>x402 settlement report</h1>");
             body.push_str("<p class=\"sub\">Offline audit · exact atomic-unit money · no external resources</p>");
             if let Some(policy) = &validation.policy {
-                body.push_str(&format!(
-                    "<p class=\"sub\">Policy <code>{}</code> · gate {} · {}</p>",
-                    html_escape(&policy.digest),
-                    html_escape(policy.gate.as_str()),
-                    html_escape(policy.source.as_deref().unwrap_or("built-in defaults"))
-                ));
+                body.push_str(&html_policy(policy));
             }
             body.push_str(&html_summary_cards(summary));
             body.push_str(&html_findings_cards(validation.errors, validation.warnings));
@@ -465,18 +519,12 @@ pub fn render_full_report(
 /// as a summary group or an issue, so a single header covers every row.
 /// Concatenating two CSV tables with different headers was not parseable.
 fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> String {
-    fn csv_row(fields: &[String]) -> String {
-        let mut line = fields.join(",");
-        line.push('\n');
-        line
-    }
-
-    let mut out = String::from(
-        "section,group,key,count,succeeded,failed,amount_atomic,amount_unavailable,amount_overflows,issue_index,issue_code,issue_severity,issue_message\n",
+    let mut out = format!(
+        "section,group,key,count,succeeded,failed,amount_atomic,amount_unavailable,amount_overflows,issue_index,issue_code,issue_severity,issue_message{POLICY_CSV_COLUMNS}\n"
     );
 
     let mut summary_row = |label: &str, key: &str, totals: &Totals| {
-        out.push_str(&csv_row(&[
+        let mut fields = vec![
             "summary".into(),
             label.into(),
             csv_field(key),
@@ -490,7 +538,9 @@ fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> S
             String::new(),
             String::new(),
             String::new(),
-        ]));
+        ];
+        with_policy_csv(&mut fields, validation.policy.as_ref());
+        out.push_str(&csv_row(&fields));
     };
 
     summary_row("total", "(all)", &summary.total);
@@ -501,7 +551,7 @@ fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> S
     }
 
     for issue in &validation.issues {
-        out.push_str(&csv_row(&[
+        let mut fields = vec![
             "issue".into(),
             String::new(),
             String::new(),
@@ -515,7 +565,9 @@ fn render_full_report_csv(summary: &Summary, validation: &ValidationReport) -> S
             csv_field(issue.code),
             csv_field(issue.severity.as_str()),
             csv_field(&issue.message),
-        ]));
+        ];
+        with_policy_csv(&mut fields, validation.policy.as_ref());
+        out.push_str(&csv_row(&fields));
     }
     out
 }
@@ -532,11 +584,7 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
             let mut body = String::from("<h1>Ledger reconciliation</h1>");
             body.push_str("<p class=\"sub\">Local records vs facilitator records</p>");
             if let Some(policy) = &diff.policy {
-                body.push_str(&format!(
-                    "<p class=\"sub\">Policy <code>{}</code> · gate {}</p>",
-                    html_escape(&policy.digest),
-                    html_escape(policy.gate.as_str())
-                ));
+                body.push_str(&html_policy(policy));
             }
             body.push_str("<div class=\"cards\">");
             body.push_str(&html_card("Matched", &diff.matched.to_string(), "ok"));
@@ -622,25 +670,35 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
             html_document("Ledger reconciliation", &body)
         }
         Format::Csv => {
-            let mut out = String::from(
-                "section,transaction,local_amount,facilitator_amount,network,facilitator_network,payer\n",
+            let mut out = format!(
+                "section,transaction,local_amount,facilitator_amount,network,facilitator_network,payer{POLICY_CSV_COLUMNS}\n"
             );
             let optional = |value: &Option<String>| csv_field(value.as_deref().unwrap_or(""));
+            let mut row = |fields: &mut Vec<String>| {
+                with_policy_csv(fields, diff.policy.as_ref());
+                out.push_str(&csv_row(fields));
+            };
             for mismatch in &diff.amount_mismatch {
-                out.push_str(&format!(
-                    "amount_mismatch,{},{},{},,,\n",
+                row(&mut vec![
+                    "amount_mismatch".into(),
                     csv_field(&mismatch.transaction),
                     optional(&mismatch.local_amount),
-                    optional(&mismatch.facilitator_amount)
-                ));
+                    optional(&mismatch.facilitator_amount),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
             }
             for mismatch in &diff.network_mismatch {
-                out.push_str(&format!(
-                    "network_mismatch,{},,,{},{},\n",
+                row(&mut vec![
+                    "network_mismatch".into(),
                     csv_field(&mismatch.transaction),
+                    String::new(),
+                    String::new(),
                     csv_field(&mismatch.local_network),
-                    csv_field(&mismatch.facilitator_network)
-                ));
+                    csv_field(&mismatch.facilitator_network),
+                    String::new(),
+                ]);
             }
             for (section, entries) in [
                 ("only_local", &diff.only_local),
@@ -653,13 +711,30 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
                     } else {
                         (String::new(), amount)
                     };
-                    out.push_str(&format!(
-                        "{section},{},{local},{facilitator},{},,{payer}\n",
+                    row(&mut vec![
+                        section.into(),
                         csv_field(&entry.transaction),
+                        local,
+                        facilitator,
                         csv_field(&entry.network),
-                        payer = optional(&entry.payer)
-                    ));
+                        String::new(),
+                        optional(&entry.payer),
+                    ]);
                 }
+            }
+            // A clean reconciliation has no finding rows at all. Without one
+            // carrier row the CSV could not be traced to the reviewed policy
+            // that called the two ledgers equal.
+            if diff.errors() == 0 && diff.warnings() == 0 && diff.policy.is_some() {
+                row(&mut vec![
+                    "policy".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
             }
             out
         }
@@ -804,7 +879,153 @@ pub fn render_records(records: &[SettlementRecord], format: Format) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gate::FailOn;
     use crate::validate::{Issue, Severity};
+
+    fn provenance() -> PolicyProvenance {
+        PolicyProvenance {
+            digest: "sha256:abc".into(),
+            gate: FailOn::Error,
+            source: Some("policies/main, reviewed.json".into()),
+        }
+    }
+
+    /// Count the columns of every row of a CSV document, header included. A
+    /// renderer that changes its mind about the trailing policy columns only
+    /// on one branch produces a file a CSV reader silently shifts — worse than
+    /// a parse error, because the numbers still look plausible.
+    fn csv_columns(line: &str) -> usize {
+        // A field may contain a comma when quoted, so a plain split(',') would
+        // report a different width for exactly the rows that carry a path.
+        let mut columns = 1;
+        let mut quoted = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' if quoted && chars.peek() == Some(&'"') => {
+                    chars.next();
+                }
+                '"' => quoted = !quoted,
+                ',' if !quoted => columns += 1,
+                _ => {}
+            }
+        }
+        columns
+    }
+
+    fn assert_rectangular(csv: &str, label: &str) {
+        let mut lines = csv.lines();
+        let width = csv_columns(lines.next().expect("a CSV header"));
+        for (index, line) in lines.enumerate() {
+            let cells = csv_columns(line);
+            assert_eq!(
+                cells, width,
+                "{label} row {index} has {cells} of {width} columns:\n{csv}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_csv_renderer_carries_the_policy_on_every_row() {
+        let issue = Issue {
+            index: 0,
+            code: "invalid-network",
+            severity: Severity::Error,
+            message: "broken".into(),
+        };
+        let report =
+            ValidationReport::from_issues(1, vec![issue.clone()]).with_policy(Some(provenance()));
+        let clean = ValidationReport::from_issues(0, vec![]).with_policy(Some(provenance()));
+        let summary = Summary::default();
+        let diff = LedgerDiff {
+            local_records: 1,
+            facilitator_records: 1,
+            only_local: vec![crate::diff::DiffEntry {
+                transaction: "0xaa".into(),
+                network: "eip155:1".into(),
+                amount: None,
+                payer: None,
+            }],
+            ..LedgerDiff::default()
+        }
+        .with_policy(Some(provenance()));
+
+        for (label, csv) in [
+            (
+                "validate with findings",
+                render_validation(&report, Format::Csv),
+            ),
+            (
+                "validate without findings",
+                render_validation(&clean, Format::Csv),
+            ),
+            ("report", render_full_report(&summary, &report, Format::Csv)),
+            ("reconcile", render_diff(&diff, Format::Csv)),
+        ] {
+            assert!(
+                csv.contains("sha256:abc"),
+                "{label} lost the digest:\n{csv}"
+            );
+            assert!(csv.contains("\"policies/main, reviewed.json\""), "{csv}");
+            assert_rectangular(&csv, label);
+        }
+    }
+
+    #[test]
+    fn a_clean_reconciliation_still_has_one_carrier_row() {
+        // A clean diff has no finding rows at all. The carrier row is the only
+        // thing that distinguishes "reviewed and equal" from "nobody judged
+        // this", so both halves of its condition need pinning: with a policy
+        // there is exactly one row, without one there are none.
+        let judged = render_diff(
+            &LedgerDiff::default().with_policy(Some(provenance())),
+            Format::Csv,
+        );
+        assert_eq!(judged.lines().count(), 2, "{judged}");
+        assert!(judged
+            .lines()
+            .nth(1)
+            .expect("carrier row")
+            .starts_with("policy,"));
+        assert!(judged.contains("sha256:abc"));
+
+        let unjudged = render_diff(&LedgerDiff::default(), Format::Csv);
+        assert_eq!(unjudged.lines().count(), 1, "{unjudged}");
+    }
+
+    #[test]
+    fn a_csv_without_a_policy_still_has_empty_policy_cells() {
+        let report = ValidationReport::from_issues(
+            1,
+            vec![Issue {
+                index: 0,
+                code: "invalid-network",
+                severity: Severity::Error,
+                message: "broken".into(),
+            }],
+        );
+        let csv = render_validation(&report, Format::Csv);
+        assert!(csv
+            .starts_with("index,code,severity,message,policy_digest,policy_gate,policy_source\n"));
+        assert_rectangular(&csv, "validate without a policy");
+        // No findings and no policy: the old header-only shape stays intact.
+        let empty = render_validation(&ValidationReport::default(), Format::Csv);
+        assert_eq!(empty.lines().count(), 1, "{empty}");
+    }
+
+    #[test]
+    fn html_policy_names_the_file_as_well_as_the_digest() {
+        let html = render_validation(
+            &ValidationReport::from_issues(0, vec![]).with_policy(Some(provenance())),
+            Format::Html,
+        );
+        assert!(html.contains("sha256:abc"), "{html}");
+        assert!(html.contains("gate error"), "{html}");
+        assert!(
+            html.contains("policies/main, reviewed.json"),
+            "the source is the only pointer to the reviewed file: {html}"
+        );
+    }
 
     #[test]
     fn csv_field_escapes_special_characters() {
@@ -1195,7 +1416,8 @@ mod tests {
         };
         assert!(render_validation(&report, Format::Json).contains("invalid-network"));
         let csv = render_validation(&report, Format::Csv);
-        assert!(csv.starts_with("index,code,severity,message\n"));
+        assert!(csv
+            .starts_with("index,code,severity,message,policy_digest,policy_gate,policy_source\n"));
         assert!(csv.contains("\"bad, network\""));
     }
 

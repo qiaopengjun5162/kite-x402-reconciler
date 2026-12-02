@@ -94,9 +94,13 @@ Contract details worth relying on in scripts:
   ledger. `--expect-digest` without `--policy` is also exit `2`.
 - **The artifact names its policy.** JSON reports carry
   `validation.policy = {digest, gate, source}`; text and HTML reports print the
-  same digest on a `policy` line. `reconcile --format json` carries it at
-  `policy`. CSV has no place for it — use JSON or HTML when the report is the
-  audit record.
+  same three facts on a `policy` line. `reconcile --format json` carries it at
+  `policy`. Every CSV row of `validate`, `report` and `reconcile` has three
+  trailing columns — `policy_digest,policy_gate,policy_source` — appended after
+  the original columns so existing readers keep working. When a judged ledger
+  produces no finding rows (`validate` on a clean ledger, or a clean
+  reconciliation), one row with empty finding fields carries the provenance; a
+  CSV produced without `--policy` leaves all three cells empty.
 - **Exit codes do not change.** A policy cannot turn a runtime failure into a
   gate failure: an unreadable or invalid policy is still `1`, and a dirty ledger
   under a strict policy is still `3`. `policy diff` reuses `3` for "this change

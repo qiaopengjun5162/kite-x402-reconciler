@@ -33,8 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   default threshold. `--fail-on` may tighten that threshold; a flag that would
   relax it exits `2` and does not run. The policy is content-addressed:
   `policy show` prints its canonical form plus a `sha256:` digest, and every
-  JSON/text/HTML report records the digest it was judged under, so an audit can
-  be reproduced. Loading is deliberately static (one document, compile-time
+  report format records the digest it was judged under, so an audit can be
+  reproduced. Loading is deliberately static (one document, compile-time
   facts only); the cross-artifact preview lives in `policy check --input`, which
   reports how many findings a rule silences and exits `3` when a ledger fails
   the policy's own gate. Unknown codes and keys are load errors rather than
@@ -142,6 +142,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   existing signature, CLI flag or output format changes. Recorded in RFC 0005.
 
 ### Fixed
+
+- A policy-judged CSV artifact **named no policy**. `validate`, `report` and
+  `reconcile` all recorded `digest`, `gate` and `source` in JSON and text, but
+  their CSV output had no column for any of them; `validate --format csv` on a
+  clean ledger was a header and nothing else, so a clean run under one policy
+  was byte-identical to a clean run under another. All three CSV renderers now
+  append `policy_digest,policy_gate,policy_source` after their existing columns
+  and put the values on every row, including a carrier row when a judged ledger
+  yields no findings. HTML gained the missing `source`: it printed the digest
+  and gate but not the file a reviewer would have to open. A mechanical test
+  requires every CSV row to have the header's column count, counting commas
+  inside quoted fields, so a renderer that adds a column on only one branch can
+  no longer shift a consumer's columns silently.
 
 - The **two-ledger view of the local web UI rendered nothing**. The page called
   `d.errors()` on the JSON payload, which is data and carries no methods, so
