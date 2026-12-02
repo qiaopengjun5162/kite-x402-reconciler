@@ -143,6 +143,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- CSV exports could **execute a formula supplied by a counterpart**. Quoting a
+  field per RFC 4180 does not stop Excel or Sheets from evaluating a cell whose
+  first character is `=`, `+`, `-` or `@`; a payer or network is arbitrary text
+  from a payment response, so `=HYPERLINK(...)` in an export could run when an
+  auditor opened it. Every CSV cell now gets a leading `'` before those
+  characters (leading whitespace included in the decision), with the original
+  value preserved after it. Text/JSON/HTML are unaffected, and ordinary values
+  are byte-identical so diffs across runs still work.
+
 - A policy-judged CSV artifact **named no policy**. `validate`, `report` and
   `reconcile` all recorded `digest`, `gate` and `source` in JSON and text, but
   their CSV output had no column for any of them; `validate --format csv` on a

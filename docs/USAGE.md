@@ -43,9 +43,13 @@ JavaScript, no external stylesheets, no network calls — so it opens offline by
 double-clicking. `report --format html` shows overview cards, per-network /
 payer / day tables and a color-coded findings table; `reconcile --format html`
 shows the discrepancy tables. All ledger-sourced strings are HTML-escaped, so
-a `<script>` in an error message is shown as text rather than executed. The
-`--fail-on` exit-code contract is unchanged: a dirty ledger still exits `3`,
-and the HTML file is written before the gate is applied.
+a `<script>` in an error message is shown as text rather than executed. CSV
+escapes fields per RFC 4180 and additionally prefixes a leading `' to any cell
+that starts with `=`, `+`, `-` or `@` (ignoring leading whitespace): a payer or
+network supplied by a counterpart is data, not a spreadsheet formula to run
+when the export is opened. The original value remains in the cell after the
+guard. The `--fail-on` exit-code contract is unchanged: a dirty ledger still
+exits `3`, and the HTML file is written before the gate is applied.
 
 ## Audit policy
 

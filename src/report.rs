@@ -47,12 +47,29 @@ fn shown(value: &Option<String>) -> &str {
     value.as_deref().unwrap_or("(none)")
 }
 
-/// Escape one field for CSV per RFC 4180.
+/// Escape one field for CSV per RFC 4180, and keep spreadsheet software from
+/// evaluating it.
+///
+/// Quoting is an encoding rule, not a safety boundary: Excel and Sheets still
+/// execute a cell whose first character is `=`, `+`, `-` or `@`, quoted or not,
+/// and a payer or network is text an arbitrary counterpart supplied. A leading
+/// apostrophe makes such a cell text on open; the original bytes remain in the
+/// file after it, so the value is not lost. Leading whitespace is skipped when
+/// deciding, because `  =1+1` is a formula too — and the apostrophe is placed
+/// before that whitespace so it stays the first character.
 fn csv_field(value: &str) -> String {
+    let starts_formula = value
+        .trim_start_matches(char::is_whitespace)
+        .starts_with(['=', '+', '-', '@']);
+    let value = if starts_formula {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
-        value.to_owned()
+        value
     }
 }
 
@@ -1025,6 +1042,44 @@ mod tests {
             html.contains("policies/main, reviewed.json"),
             "the source is the only pointer to the reviewed file: {html}"
         );
+    }
+
+    #[test]
+    fn csv_field_does_not_open_a_spreadsheet_formula() {
+        // Quoting is not enough: Excel evaluates `=HYPERLINK(...)` and `=cmd|…`
+        // even when the cell is quoted as RFC 4180 requires. Every field in a
+        // report comes from a ledger someone else wrote.
+        for value in [
+            "=1+1",
+            "+1+1",
+            "-1+1",
+            "@SUM(A1)",
+            "\t=1+1",
+            "  =HYPERLINK(\"http://evil.example\")",
+        ] {
+            let rendered = csv_field(value);
+            // RFC 4180 may wrap the cell in quotes; unwrap it before asking
+            // what a spreadsheet would see as the first character.
+            let decoded = rendered
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(&rendered)
+                .replace("\"\"", "\"");
+            assert!(
+                decoded.starts_with('\''),
+                "{value:?} decoded as {decoded:?} would run in a spreadsheet"
+            );
+            assert_eq!(
+                decoded,
+                format!("'{value}"),
+                "the guard must not destroy the original value"
+            );
+        }
+        // Ordinary values must stay byte-identical: an audit CSV is compared
+        // across runs, and prefixing every amount would break those diffs.
+        for plain in ["1000", "eip155:2424", "sha256:abc", "(none)", "0xabcd"] {
+            assert_eq!(csv_field(plain), plain);
+        }
     }
 
     #[test]
