@@ -143,6 +143,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A reconciliation CSV **hid unreconciled settlements and its own policy**.
+  A successful record without a transaction hash is never compared: text and
+  HTML print a WARNING and JSON carries `skipped_unidentified`, but the CSV
+  had no row for it. Worse, that warning made `warnings() > 0`, which suppressed
+  the policy carrier row, so the tidiest-looking export was the one with no
+  trace of either the skipped money or the reviewed policy. The CSV now emits a
+  `skipped_unidentified` row carrying the count, and the carrier row is decided
+  by whether any data row was emitted rather than by the warning count. The
+  existing clean-ledger and rectangularity guarantees are unchanged.
+
 - The web `/api/report` endpoint **rejected a valid large amount**. It routed
   the report through `serde_json::Value`, whose number slot tops out at `u64`,
   so a settlement above `2^64` became HTTP 400 while `summary --format json`

@@ -691,9 +691,13 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
                 "section,transaction,local_amount,facilitator_amount,network,facilitator_network,payer{POLICY_CSV_COLUMNS}\n"
             );
             let optional = |value: &Option<String>| csv_field(value.as_deref().unwrap_or(""));
+            // Cell, not a plain counter: the closure below borrows the counter
+            // mutably, and the carrier decision has to read it afterwards.
+            let data_rows = std::cell::Cell::new(0usize);
             let mut row = |fields: &mut Vec<String>| {
                 with_policy_csv(fields, diff.policy.as_ref());
                 out.push_str(&csv_row(fields));
+                data_rows.set(data_rows.get() + 1);
             };
             for mismatch in &diff.amount_mismatch {
                 row(&mut vec![
@@ -739,10 +743,30 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
                     ]);
                 }
             }
-            // A clean reconciliation has no finding rows at all. Without one
-            // carrier row the CSV could not be traced to the reviewed policy
-            // that called the two ledgers equal.
-            if diff.errors() == 0 && diff.warnings() == 0 && diff.policy.is_some() {
+            // Successful records with no transaction hash never enter the
+            // comparison. Text and HTML print a WARNING for these; JSON carries
+            // `skipped_unidentified` as a field. CSV must carry it too, or the
+            // tidiest-looking export is the one hiding unreconciled money.
+            // The count goes in the transaction column, which is otherwise
+            // empty for a summary row, so a consumer can read the magnitude.
+            if diff.skipped_unidentified > 0 {
+                row(&mut vec![
+                    "skipped_unidentified".into(),
+                    diff.skipped_unidentified.to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+            // A reconciliation with no rows at all — no discrepancies, no
+            // skipped records — still needs one carrier row, or the CSV could
+            // not be traced to the reviewed policy that called the ledgers
+            // equal. Keyed off rows actually emitted, not off `warnings()`:
+            // a skipped record used to suppress this row while leaving no
+            // other trace of the policy behind.
+            if data_rows.get() == 0 && diff.policy.is_some() {
                 row(&mut vec![
                     "policy".into(),
                     String::new(),
@@ -1008,6 +1032,55 @@ mod tests {
 
         let unjudged = render_diff(&LedgerDiff::default(), Format::Csv);
         assert_eq!(unjudged.lines().count(), 1, "{unjudged}");
+    }
+
+    #[test]
+    fn a_reconciliation_csv_reports_skipped_records_and_still_names_its_policy() {
+        // A successful record with no transaction hash is never reconciled.
+        // Text and HTML print a WARNING and JSON carries `skipped_unidentified`,
+        // but CSV reported nothing: no hint that a settlement was skipped and,
+        // because warnings() > 0 suppressed the carrier row, no policy digest
+        // either. The cleanest-looking export was the one hiding the most.
+        let diff = LedgerDiff {
+            skipped_unidentified: 1,
+            ..LedgerDiff::default()
+        }
+        .with_policy(Some(provenance()));
+        let csv = render_diff(&diff, Format::Csv);
+
+        assert!(
+            csv.contains("skipped_unidentified"),
+            "CSV must name the skipped-record finding: {csv}"
+        );
+        assert!(
+            csv.contains("sha256:abc"),
+            "a skipped record must not erase the policy trace: {csv}"
+        );
+        assert_rectangular(&csv, "reconcile with skipped records");
+
+        // A finding row is already a data row. The carrier row exists only
+        // when nothing else was emitted, so it must not appear alongside a
+        // finding — and the count that decides this has to grow by one per
+        // row, not stay at zero after the first.
+        let with_finding = LedgerDiff {
+            only_local: vec![crate::diff::DiffEntry {
+                transaction: "0xaa".into(),
+                network: "eip155:1".into(),
+                amount: None,
+                payer: None,
+            }],
+            ..LedgerDiff::default()
+        }
+        .with_policy(Some(provenance()));
+        let with_finding = render_diff(&with_finding, Format::Csv);
+        assert!(
+            with_finding.contains("only_local,"),
+            "the finding row itself is missing: {with_finding}"
+        );
+        assert!(
+            !with_finding.lines().any(|line| line.starts_with("policy,")),
+            "a carrier row must not duplicate an existing finding: {with_finding}"
+        );
     }
 
     #[test]
