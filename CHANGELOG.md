@@ -150,6 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A **malformed payer could fabricate a replay**. `normalize_address` folded
+  the case of every string, so `"Alice"` and `"alice"` shared a replay key and
+  a `by_payer` bucket even though `validate` flags both as `invalid-payer`.
+  Only a real EVM address (`0x` + 40 hex digits) now folds case; opaque or
+  malformed payers keep their spelling, matching `normalize_nonce` and the
+  validator's address rule. Valid mixed-case addresses still normalize alike.
+
 - The text and HTML overviews **hid missing or invalid amounts**. JSON, CSV and
   the group tables already reported `amount_unavailable`, but the headline
   total printed an exact number with no warning when a successful settlement

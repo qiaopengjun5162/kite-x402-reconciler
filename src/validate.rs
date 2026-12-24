@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Serialize, Serializer};
 
-use crate::model::{normalize_address, normalize_hash, normalize_nonce, SettlementRecord};
+use crate::model::{
+    is_hex_string, looks_like_address, normalize_address, normalize_hash, normalize_nonce,
+    SettlementRecord,
+};
 use crate::policy::PolicyProvenance;
 use crate::time::parse_utc;
 
@@ -222,18 +225,6 @@ impl ValidationReport {
 }
 
 /// True when `value` is `0x` (or `0X`) followed by exactly `hex_len` hex digits.
-fn is_hex_string(value: &str, hex_len: usize) -> bool {
-    value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-        .is_some_and(|hex| hex.len() == hex_len && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Look like an EVM address: `0x` followed by 40 hex digits.
-fn looks_like_address(value: &str) -> bool {
-    is_hex_string(value, 40)
-}
-
 /// Look like a transaction hash: `0x` followed by 64 hex digits.
 fn looks_like_tx_hash(value: &str) -> bool {
     is_hex_string(value, 64)
@@ -637,6 +628,28 @@ mod tests {
             report.issues.iter().any(|i| i.code == "duplicate-nonce"),
             "the same payer in different case/padding must still be a reused nonce"
         );
+    }
+
+    #[test]
+    fn malformed_payer_case_is_not_folded_into_a_replay() {
+        // An opaque nonce keeps its case because two spellings may be two
+        // different authorizations. A malformed payer has no hex identity
+        // either (this check flags invalid-payer), so folding "Alice" and
+        // "alice" invents a replay that never happened and merges two separate
+        // keys in summary.by_payer.
+        let mut a = record("eip155:1", &format!("0x{}", "1".repeat(64)), Some("100"));
+        a.payer = Some("Alice".into());
+        a.nonce = Some("n1".into());
+        let mut b = record("eip155:1", &format!("0x{}", "2".repeat(64)), Some("200"));
+        b.payer = Some("alice".into());
+        b.nonce = Some("n1".into());
+
+        let report = validate_all(&[a.clone(), b.clone()]);
+        assert!(
+            !report.issues.iter().any(|i| i.code == "duplicate-nonce"),
+            "two malformed payers in different case must not be merged into a replay"
+        );
+        assert_eq!(crate::reconcile::summarize(&[a, b]).by_payer.len(), 2);
     }
 
     #[test]

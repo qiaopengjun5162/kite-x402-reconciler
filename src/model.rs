@@ -141,15 +141,43 @@ pub fn normalize_hash(raw: &str) -> Option<String> {
     normalize_hex_id(raw)
 }
 
+/// Whether `value` is `0x` (or `0X`) followed by exactly `hex_len` ASCII hex
+/// digits. Shared by validation and identity normalization so the two agree
+/// on what has a case-insensitive hex identity.
+#[must_use]
+pub(crate) fn is_hex_string(value: &str, hex_len: usize) -> bool {
+    value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .is_some_and(|hex| hex.len() == hex_len && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Look like an EVM address: `0x` followed by 40 hex digits.
+#[must_use]
+pub(crate) fn looks_like_address(value: &str) -> bool {
+    is_hex_string(value, 40)
+}
+
 /// Normalize a payer wallet address into the identity key used for replay
 /// detection.
 ///
-/// EVM addresses are case-insensitive hex, so `0xABCD` and ` 0xabcd ` denote
-/// the same payer. Reusing a nonce under either spelling is one replay, not
-/// two independent payments.
+/// EVM addresses are case-insensitive hex, so `0xAB…` and ` 0xab… ` (40 hex
+/// digits) denote the same payer. Reusing a nonce under either spelling is one
+/// replay, not two independent payments. An opaque or malformed payer has no hex identity
+/// (and `validate` flags it as `invalid-payer`), so it keeps its case just like
+/// an opaque nonce: folding it would merge two different authorizations into a
+/// fabricated replay and split the payer breakdown the same way.
 #[must_use]
 pub fn normalize_address(raw: &str) -> Option<String> {
-    normalize_hex_id(raw)
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if looks_like_address(trimmed) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 /// Normalize a payment nonce into the identity key used for replay detection.

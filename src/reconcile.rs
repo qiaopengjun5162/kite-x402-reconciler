@@ -71,7 +71,7 @@ pub fn summarize(records: &[SettlementRecord]) -> Summary {
         // Group by canonical identity, not the raw export spelling. Replay
         // detection, duplicate detection and reconciliation all key payer and
         // network through these same rules; grouping on raw values would split
-        // one payer (`0xABCD` / ` 0xabcd `) or one padded CAIP-2 network into
+        // one payer (`0xAB…` / ` 0xab… `) or one padded CAIP-2 network into
         // separate rows and fragment the totals a machine consumer reads.
         let network = record.network_id().as_str().to_owned();
         summary.by_network.entry(network).or_default().add(record);
@@ -223,20 +223,23 @@ mod tests {
     #[test]
     fn summary_groups_payer_and_network_by_canonical_identity() {
         // Replay detection and reconciliation both treat these as one payer
-        // and one network: payer is case-insensitive hex, network is trimmed.
-        // The summary must not split them into duplicate groups, or a machine
-        // consumer of by_payer/by_network sees the totals fragmented.
+        // and one network: an EVM address is case-insensitive hex, network is
+        // trimmed. The summary must not split them into duplicate groups, or a
+        // machine consumer of by_payer/by_network sees the totals fragmented.
+        let canonical = format!("0x{}", "ab".repeat(20));
+        let upper = format!("0x{}", "AB".repeat(20));
+        let padded = format!("  {canonical}  ");
         let records = vec![
             rec(
                 "eip155:2424",
-                Some("0xABCD"),
+                Some(&upper),
                 Some("2026-11-17"),
                 true,
                 Some("100"),
             ),
             rec(
                 " eip155:2424 ",
-                Some(" 0xabcd "),
+                Some(&padded),
                 Some("2026-11-17"),
                 true,
                 Some("200"),
@@ -254,7 +257,7 @@ mod tests {
             1,
             "the same payer (case/padding variants) must be one group"
         );
-        assert_eq!(summary.by_payer["0xabcd"].amount_atomic, 300);
+        assert_eq!(summary.by_payer[&canonical].amount_atomic, 300);
     }
 
     #[test]
@@ -397,24 +400,28 @@ mod tests {
         // One ledger that exercises every bucket at once: a payer written two
         // ways, a padded network, a second chain, a failed (uncounted) amount,
         // an unparsable amount and an unparsable day.
+        let payer = format!("0x{}", "ab".repeat(20));
+        let payer_upper = format!("0x{}", "AB".repeat(20));
+        let payer_padded = format!("  {payer}  ");
+        let other_payer = format!("0x{}", "de".repeat(20));
         let records = vec![
             rec(
                 "eip155:2424",
-                Some("0xABCD"),
+                Some(&payer_upper),
                 Some("2026-11-17"),
                 true,
                 Some("1000"),
             ),
             rec(
                 " eip155:2424 ",
-                Some(" 0xabcd "),
+                Some(&payer_padded),
                 Some("2026-11-17"),
                 true,
                 Some(" 2500 "),
             ),
             rec(
                 "eip155:1",
-                Some("0xabcd"),
+                Some(&payer),
                 Some("2026-11-18"),
                 true,
                 Some("7"),
@@ -423,7 +430,7 @@ mod tests {
             rec("eip155:1", None, None, false, Some("999")),
             rec(
                 "eip155:2424",
-                Some("0xdead"),
+                Some(&other_payer),
                 Some("bad"),
                 true,
                 Some("nope"),
@@ -437,10 +444,10 @@ mod tests {
         assert_eq!(summary.total.amount_atomic, 3507);
         assert_eq!(summary.total.amount_unavailable, 1);
 
-        // The two payer spellings are one identity, so this is one group — not
-        // two groups holding half the money each.
-        assert_eq!(summary.by_payer["0xabcd"].count, 3);
-        assert_eq!(summary.by_payer["0xabcd"].amount_atomic, 3507);
+        // The payer spellings are one identity, so this is one group — not
+        // three groups holding fractions of the money each.
+        assert_eq!(summary.by_payer[&payer].count, 3);
+        assert_eq!(summary.by_payer[&payer].amount_atomic, 3507);
 
         assert_partitions("network", &summary.by_network, &summary.total);
         assert_partitions("payer", &summary.by_payer, &summary.total);
