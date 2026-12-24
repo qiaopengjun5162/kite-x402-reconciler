@@ -141,7 +141,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   year. The library grows one additive entry point (`time::parse_utc`); no
   existing signature, CLI flag or output format changes. Recorded in RFC 0005.
 
+### Security
+
+- Bumped `serde_json` from 1.0.154 to 1.0.157 in `Cargo.lock` to clear
+  RUSTSEC-2026-0649 (RawValue deserialized from a `Map` skipped JSON
+  validation) and RUSTSEC-2026-0650 (stack overflow on untrusted `Value`
+  parsing). No public API or feature changes; MSRV 1.88 re-verified.
+
 ### Fixed
+
+- `reconcile --local - --facilitator -` **silently invented an empty ledger**.
+  Both paths read the same stdin stream, so the second read hit EOF and every
+  local record became `only local` — a fabricated disagreement that could fail
+  the gate with exit 3. The invocation is now refused as a usage error (2)
+  before anything is read; one side from stdin still works.
 
 - A reconciliation CSV **hid unreconciled settlements and its own policy**.
   A successful record without a transaction hash is never compared: text and

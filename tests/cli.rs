@@ -719,6 +719,36 @@ fn cli_reconcile_missing_file_is_a_runtime_failure() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[test]
+fn cli_reconcile_both_sides_from_stdin_is_a_usage_error() {
+    // Two `-` paths cannot both read the same stdin: the second read hits EOF
+    // and invents an empty facilitator ledger, so every local record becomes
+    // `only local`. That is a bad invocation (2), not a ledger disagreement.
+    let output = run(
+        &["reconcile", "--local", "-", "--facilitator", "-"],
+        Some(r#"[{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}]"#),
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stdin"));
+
+    // One side from stdin remains supported: only the combination is refused.
+    let entry = r#"{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}"#;
+    let facilitator = TempLedger::new("stdin-local-facilitator", &format!("[{entry}]"));
+    let ok = run(
+        &[
+            "reconcile",
+            "--local",
+            "-",
+            "--facilitator",
+            facilitator.path(),
+        ],
+        Some(entry),
+    );
+    assert_eq!(ok.status.code(), Some(0));
+    assert!(stdout_text(&ok).contains("Matched: 1"));
+}
+
 // ---------------------------------------------------------------------------
 // `reconcile`: CAIP-2 network is part of the settlement identity
 // ---------------------------------------------------------------------------

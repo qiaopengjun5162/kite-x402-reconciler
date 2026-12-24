@@ -396,6 +396,15 @@ fn run() -> std::result::Result<ExitCode, Failure> {
             review,
             fail_on,
         } => {
+            // Both sides are read from the same stdin stream, so the second
+            // read would see EOF and silently invent an empty facilitator
+            // ledger. Refuse the invocation before reading anything; a bad
+            // command line is a usage error (2), never a ledger finding (3).
+            if local == Path::new("-") && facilitator == Path::new("-") {
+                return Err(Failure::usage(
+                    "reconcile cannot read both --local and --facilitator from stdin",
+                ));
+            }
             let audit = Audit::load(&review, fail_on)?;
             let local_records = read_records(Some(&local))
                 .with_context(|| format!("failed to read {}", local.display()))?;
