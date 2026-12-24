@@ -203,6 +203,27 @@ fn html_card(label: &str, value: &str, class: &str) -> String {
     )
 }
 
+/// Warnings about a total that does not account for every successful amount.
+///
+/// Both the text view and the HTML overview render this single list, so they
+/// cannot disagree about which causes of an incomplete total are surfaced.
+fn incomplete_total_warnings(totals: &Totals) -> Vec<String> {
+    let mut notes = Vec::new();
+    if totals.amount_overflows > 0 {
+        notes.push(format!(
+            "WARNING: {} amount(s) exceeded u128::MAX and were NOT counted; the total is incomplete.",
+            totals.amount_overflows
+        ));
+    }
+    if totals.amount_unavailable > 0 {
+        notes.push(format!(
+            "WARNING: {} successful record(s) had a missing or invalid amount; the total is incomplete.",
+            totals.amount_unavailable
+        ));
+    }
+    notes
+}
+
 /// Render the overview cards shared by `report` and `summary`.
 fn html_summary_cards(summary: &Summary) -> String {
     let mut out = String::from("<div class=\"cards\">");
@@ -223,11 +244,8 @@ fn html_summary_cards(summary: &Summary) -> String {
         "",
     ));
     out.push_str("</div>");
-    if summary.total.amount_overflows > 0 {
-        out.push_str(&format!(
-            "<div class=\"note\">WARNING: {} amount(s) exceeded u128::MAX and were NOT counted; the total is incomplete.</div>",
-            summary.total.amount_overflows
-        ));
+    for note in incomplete_total_warnings(&summary.total) {
+        out.push_str(&format!("<div class=\"note\">{note}</div>"));
     }
     out
 }
@@ -467,11 +485,10 @@ pub fn render_summary(summary: &Summary, format: Format) -> String {
                 summary.total.failed,
                 summary.total.amount_atomic
             );
-            if summary.total.amount_overflows > 0 {
-                out.push_str(&format!(
-                    "\nWARNING: {} amount(s) exceeded u128::MAX and were NOT counted; total is incomplete.\n",
-                    summary.total.amount_overflows
-                ));
+            for note in incomplete_total_warnings(&summary.total) {
+                out.push('\n');
+                out.push_str(&note);
+                out.push('\n');
             }
             for group in summary.groups() {
                 out.push_str(&format!("\n{}:\n", group.heading));
@@ -1391,6 +1408,30 @@ mod tests {
             "an overflowed total must say so"
         );
         assert!(!render_summary(&Summary::default(), Format::Text).contains("exceeded"));
+
+        // A missing or unparsable amount is dropped from the total for the
+        // same reason as an overflow: JSON, CSV and the group tables already
+        // expose amount_unavailable, so the overview must not stay silent.
+        let unavailable = Summary {
+            record_count: 1,
+            total: Totals {
+                count: 1,
+                succeeded: 1,
+                amount_unavailable: 1,
+                ..Totals::default()
+            },
+            ..Summary::default()
+        };
+        assert!(
+            render_summary(&unavailable, Format::Text).contains("missing or invalid amount"),
+            "an unavailable amount must say so in text"
+        );
+        assert!(
+            render_summary(&unavailable, Format::Html).contains("missing or invalid amount"),
+            "an unavailable amount must say so in the HTML overview"
+        );
+        assert!(!render_summary(&Summary::default(), Format::Text)
+            .contains("missing or invalid amount"));
 
         let unidentifiable = SettlementRecord {
             success: true,

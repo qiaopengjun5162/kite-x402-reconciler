@@ -150,6 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The text and HTML overviews **hid missing or invalid amounts**. JSON, CSV and
+  the group tables already reported `amount_unavailable`, but the headline
+  total printed an exact number with no warning when a successful settlement
+  had no parsable amount — unlike the warning shown for `u128` overflow. Both
+  overviews now render one shared list of incomplete-total warnings covering
+  both causes.
+
 - `reconcile --local - --facilitator -` **silently invented an empty ledger**.
   Both paths read the same stdin stream, so the second read hit EOF and every
   local record became `only local` — a fabricated disagreement that could fail
