@@ -150,6 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `format_atomic` **silently dropped the decimal scale above 38 decimals**.
+  `10^decimals` is computed in `u128`, so for `decimals > 38` the
+  `checked_pow` branch returned the raw integer — `format_atomic(1, 39)` gave
+  `"1"`, off by 10^39 from the exact decimal string the API promises. The
+  decimal point is now placed directly in the digit string, which is exact for
+  every `u8` value (including `decimals = 255`).
+
 - Piping CLI output into a reader that closes early (`| head`) **panicked with
   exit 101**. Rust ignores SIGPIPE, so `print!` turned `BrokenPipe` into a
   panic outside the `0/1/2/3` exit-code contract. All stdout writes now go

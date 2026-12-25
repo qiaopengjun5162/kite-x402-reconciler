@@ -19,7 +19,8 @@ pub struct Totals {
     pub failed: usize,
     /// Sum of successfully settled amounts, in atomic units.
     pub amount_atomic: u128,
-    /// Number of records whose amount was missing or unparsable.
+    /// Number of successful records whose amount was missing or unparsable.
+    /// Failed settlements are counted in `failed` and never summed.
     pub amount_unavailable: usize,
     /// Number of successful amounts dropped because they would push the total
     /// past `u128::MAX`. Non-zero means `amount_atomic` could not stay exact.
@@ -192,23 +193,26 @@ impl Summary {
 /// Format an atomic amount using `decimals` places, as an exact decimal string.
 ///
 /// This avoids floating point entirely: value `1234567` with 6 decimals
-/// becomes `"1.234567"`.
+/// becomes `"1.234567"`. Exact for every `decimals: u8`: the point is placed
+/// in the decimal digits rather than dividing by a power of ten, which would
+/// overflow `u128` above 38 decimals.
 pub fn format_atomic(value: u128, decimals: u8) -> String {
-    let scale = 10u128.checked_pow(decimals as u32);
-    let Some(scale) = scale else {
-        return value.to_string();
-    };
-    if scale == 1 {
-        return value.to_string();
+    let digits = value.to_string();
+    let decimals = usize::from(decimals);
+    if decimals == 0 {
+        return digits;
     }
-    let whole = value / scale;
-    let fraction = value % scale;
-    let fraction_text = format!("{fraction:0width$}", width = decimals as usize);
-    let trimmed = fraction_text.trim_end_matches('0');
-    if trimmed.is_empty() {
-        whole.to_string()
+    let (whole, fraction) = if digits.len() > decimals {
+        let cut = digits.len() - decimals;
+        (digits[..cut].to_owned(), digits[cut..].to_owned())
     } else {
-        format!("{whole}.{trimmed}")
+        ("0".to_owned(), format!("{digits:0>decimals$}"))
+    };
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        whole
+    } else {
+        format!("{whole}.{fraction}")
     }
 }
 
@@ -348,11 +352,36 @@ mod tests {
         assert_eq!(format_atomic(5, 6), "0.000005");
         assert_eq!(format_atomic(42, 0), "42");
         assert_eq!(format_atomic(123, 3), "0.123");
+        // The cut index is `len - decimals`, not `len / decimals`. These two
+        // rows (plus 1_234_567 / 6 above, where the two happen to agree) keep
+        // the subtraction pinned: 123/1 and 12345/2 place the point differently.
+        assert_eq!(format_atomic(123, 1), "12.3");
+        assert_eq!(format_atomic(12_345, 2), "123.45");
     }
 
     #[test]
     fn format_atomic_handles_large_values() {
         assert_eq!(format_atomic(u128::MAX, 0), u128::MAX.to_string());
+    }
+
+    #[test]
+    fn format_atomic_stays_exact_past_the_u128_scale() {
+        // 10^38 is the largest power of ten that fits in u128; 10^39 does not.
+        // A `checked_pow` guard that falls back to the raw integer makes 1
+        // atomic unit with 39 decimals print as "1" — off by 10^39, and
+        // silently so, despite the function promising an exact decimal string.
+        assert_eq!(
+            format_atomic(1, 39),
+            format!("0.{}1", "0".repeat(38)),
+            "an overflowing scale must not silently degrade to whole units"
+        );
+        assert_eq!(format_atomic(1, 38), format!("0.{}1", "0".repeat(37)));
+        assert_eq!(
+            format_atomic(1, u8::MAX),
+            format!("0.{}1", "0".repeat(254)),
+            "every u8 decimals value has an exact decimal form"
+        );
+        assert_eq!(format_atomic(10, 39), format!("0.{}1", "0".repeat(37)));
     }
 
     #[test]
