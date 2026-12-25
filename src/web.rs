@@ -243,6 +243,23 @@ mod tests {
     }
 
     #[test]
+    fn the_page_surfaces_incomplete_totals() {
+        // CLI text and HTML overviews warn when the grand total omits a
+        // successful amount (overflow or unavailable amount); the page printed
+        // `total.amount_atomic` as if it were exact. A browser user must see
+        // the same warning as a CLI user for the same ledger bytes.
+        let body = page_function("renderReport");
+        assert!(
+            body.contains("s.total.amount_overflows"),
+            "renderReport must warn when successful amounts overflowed u128"
+        );
+        assert!(
+            body.contains("s.total.amount_unavailable"),
+            "renderReport must warn when successful amounts were missing or invalid"
+        );
+    }
+
+    #[test]
     fn the_page_reads_the_payload_as_data() {
         // The page is plain JS over the JSON the endpoints return, so a payload
         // field is reachable and a Rust method is not. `LedgerDiff::errors`

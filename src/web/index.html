@@ -149,6 +149,17 @@ function renderReport(data) {
   card(cards, '错误', v.errors, v.errors ? 'err' : '');
   card(cards, '警告', v.warnings, v.warnings ? 'warn' : '');
   $('result').appendChild(cards);
+  // Keep the played-back total honest: same two causes the CLI text/HTML
+  // overviews warn about, so a browser user is not shown a confident number
+  // that silently dropped successful amounts.
+  if (s.total.amount_overflows) {
+    $('result').appendChild(el('p', 'note',
+      '注意：有 ' + s.total.amount_overflows + ' 笔金额超过 u128::MAX，未计入总额，总额不完整。'));
+  }
+  if (s.total.amount_unavailable) {
+    $('result').appendChild(el('p', 'note',
+      '注意：有 ' + s.total.amount_unavailable + ' 笔成功记录缺少或无法解析金额，未计入总额，总额不完整。'));
+  }
   const groupRows = (groups) => Object.keys(groups).map((k) => {
     const t = groups[k];
     return [k, t.count, t.succeeded, t.failed, t.amount_atomic, t.amount_unavailable, t.amount_overflows];

@@ -157,6 +157,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   decimal point is now placed directly in the digit string, which is exact for
   every `u8` value (including `decimals = 255`).
 
+- The web page's live report **printed an incomplete total without warning**.
+  CLI text and HTML overviews warn when successful amounts were unavailable or
+  overflowed `u128::MAX`; `renderReport` only displayed `total.amount_atomic`.
+  It now renders the same two warnings, matching what the downloadable report
+  says for the same ledger bytes.
+
 - Piping CLI output into a reader that closes early (`| head`) **panicked with
   exit 101**. Rust ignores SIGPIPE, so `print!` turned `BrokenPipe` into a
   panic outside the `0/1/2/3` exit-code contract. All stdout writes now go
