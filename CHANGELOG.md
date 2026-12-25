@@ -150,6 +150,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A summary total **depended on export row order** once amounts exceeded
+  `u128::MAX`. A running `checked_add` kept `[u128::MAX, 1, 1]` at `MAX` and
+  dropped both ones, while `[1, 1, u128::MAX]` kept `2` and dropped `MAX`.
+  Amounts are now summed smallest-first through a private accumulator, so the
+  total is a function of the ledger alone and keeps as many entries as fit.
+  `Totals` and the JSON schema are unchanged; when a total overflows, group
+  sums can still exceed `u128::MAX` and are not partitionable into one `u128`.
+
 - A **malformed payer could fabricate a replay**. `normalize_address` folded
   the case of every string, so `"Alice"` and `"alice"` shared a replay key and
   a `by_payer` bucket even though `validate` flags both as `invalid-payer`.

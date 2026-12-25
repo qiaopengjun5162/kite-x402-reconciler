@@ -21,26 +21,62 @@ pub struct Totals {
     pub amount_atomic: u128,
     /// Number of records whose amount was missing or unparsable.
     pub amount_unavailable: usize,
-    /// Number of successful amounts dropped because the running total would
-    /// exceed `u128::MAX`. Non-zero means `amount_atomic` could not stay exact.
+    /// Number of successful amounts dropped because they would push the total
+    /// past `u128::MAX`. Non-zero means `amount_atomic` could not stay exact.
+    /// Amounts are summed smallest-first, so the count does not depend on
+    /// export row order and as many entries as fit are retained.
     pub amount_overflows: usize,
 }
 
-impl Totals {
+/// Internal accumulator that buffers amounts before summing them.
+///
+/// `Totals` is a public struct with public fields, so buffering cannot be
+/// added to it without breaking struct literals in downstream callers.
+/// Keeping the buffer private here preserves the public API and JSON schema.
+#[derive(Default)]
+struct Accumulator {
+    count: usize,
+    succeeded: usize,
+    failed: usize,
+    amount_unavailable: usize,
+    amounts: Vec<u128>,
+}
+
+impl Accumulator {
     fn add(&mut self, record: &SettlementRecord) {
         self.count += 1;
         if record.success {
             self.succeeded += 1;
             match record.amount_atomic() {
-                Ok(Some(value)) => match self.amount_atomic.checked_add(value) {
-                    Some(sum) => self.amount_atomic = sum,
-                    None => self.amount_overflows += 1,
-                },
+                Ok(Some(value)) => self.amounts.push(value),
                 Ok(None) | Err(_) => self.amount_unavailable += 1,
             }
         } else {
             self.failed += 1;
         }
+    }
+
+    fn into_totals(mut self) -> Totals {
+        // A running `checked_add` in row order made the total a function of
+        // the export's row order: `[MAX, 1, 1]` kept `MAX` and dropped both
+        // ones, while `[1, 1, MAX]` kept `2` and dropped `MAX`. Ascending
+        // order makes the answer depend only on the ledger's contents and
+        // keeps the largest possible number of entries within `u128`.
+        self.amounts.sort_unstable();
+        let mut totals = Totals {
+            count: self.count,
+            succeeded: self.succeeded,
+            failed: self.failed,
+            amount_unavailable: self.amount_unavailable,
+            ..Totals::default()
+        };
+        for value in self.amounts {
+            match totals.amount_atomic.checked_add(value) {
+                Some(sum) => totals.amount_atomic = sum,
+                None => totals.amount_overflows += 1,
+            }
+        }
+        totals
     }
 }
 
@@ -61,12 +97,12 @@ pub struct Summary {
 
 /// Aggregate a batch of records.
 pub fn summarize(records: &[SettlementRecord]) -> Summary {
-    let mut summary = Summary {
-        record_count: records.len(),
-        ..Summary::default()
-    };
+    let mut total = Accumulator::default();
+    let mut by_network: BTreeMap<String, Accumulator> = BTreeMap::new();
+    let mut by_payer: BTreeMap<String, Accumulator> = BTreeMap::new();
+    let mut by_day: BTreeMap<String, Accumulator> = BTreeMap::new();
     for record in records {
-        summary.total.add(record);
+        total.add(record);
 
         // Group by canonical identity, not the raw export spelling. Replay
         // detection, duplicate detection and reconciliation all key payer and
@@ -74,14 +110,14 @@ pub fn summarize(records: &[SettlementRecord]) -> Summary {
         // one payer (`0xAB…` / ` 0xab… `) or one padded CAIP-2 network into
         // separate rows and fragment the totals a machine consumer reads.
         let network = record.network_id().as_str().to_owned();
-        summary.by_network.entry(network).or_default().add(record);
+        by_network.entry(network).or_default().add(record);
 
         let payer = record
             .payer
             .as_deref()
             .and_then(normalize_address)
             .unwrap_or_else(|| "(unknown)".into());
-        summary.by_payer.entry(payer).or_default().add(record);
+        by_payer.entry(payer).or_default().add(record);
 
         // Normalize to UTC before taking the calendar date. Using the
         // record's own offset would split one settlement day across two keys
@@ -93,9 +129,21 @@ pub fn summarize(records: &[SettlementRecord]) -> Summary {
             .and_then(|ts| parse_utc(ts.trim()))
             .map(|date| date.to_string())
             .unwrap_or_else(|| "(unknown)".into());
-        summary.by_day.entry(day).or_default().add(record);
+        by_day.entry(day).or_default().add(record);
     }
-    summary
+    let finalize = |groups: BTreeMap<String, Accumulator>| -> BTreeMap<String, Totals> {
+        groups
+            .into_iter()
+            .map(|(key, acc)| (key, acc.into_totals()))
+            .collect()
+    };
+    Summary {
+        record_count: records.len(),
+        total: total.into_totals(),
+        by_network: finalize(by_network),
+        by_payer: finalize(by_payer),
+        by_day: finalize(by_day),
+    }
 }
 
 /// One breakdown of a [`Summary`].
@@ -273,6 +321,27 @@ mod tests {
     }
 
     #[test]
+    fn total_does_not_depend_on_export_row_order() {
+        // A total is a property of the ledger, not of the row order in the
+        // export. With a running checked_add, [MAX, 1, 1] dropped the two
+        // small amounts while [1, 1, MAX] dropped only MAX — same money,
+        // different answer.
+        let max = u128::MAX.to_string();
+        let big = rec("eip155:1", None, None, true, Some(&max));
+        let one = rec("eip155:2424", None, None, true, Some("1"));
+        let another = rec("eip155:2424", None, None, true, Some("1"));
+        let forward = summarize(&[big.clone(), one.clone(), another.clone()]);
+        let reverse = summarize(&[one, another, big]);
+        assert_eq!(forward.total.amount_atomic, reverse.total.amount_atomic);
+        assert_eq!(
+            forward.total.amount_overflows,
+            reverse.total.amount_overflows
+        );
+        assert_eq!(forward.total.amount_atomic, 2);
+        assert_eq!(forward.total.amount_overflows, 1);
+    }
+
+    #[test]
     fn format_atomic_exact() {
         assert_eq!(format_atomic(1_234_567, 6), "1.234567");
         assert_eq!(format_atomic(1_000_000, 6), "1");
@@ -345,13 +414,16 @@ mod tests {
 
     #[test]
     fn amount_overflow_is_counted_instead_of_panicking() {
+        // Amounts are summed smallest-first, so the `1` is kept and `MAX` is
+        // the one reported as dropped. Either way one amount is dropped and
+        // the warning fires; the choice is deterministic and row-order free.
         let max = u128::MAX.to_string();
         let records = vec![
             rec("eip155:1", None, None, true, Some(&max)),
             rec("eip155:1", None, None, true, Some("1")),
         ];
         let summary = summarize(&records);
-        assert_eq!(summary.total.amount_atomic, u128::MAX);
+        assert_eq!(summary.total.amount_atomic, 1);
         assert_eq!(summary.total.amount_overflows, 1);
     }
 
@@ -370,6 +442,9 @@ mod tests {
     /// each breakdown. If a group ever holds a record the total does not (or
     /// vice versa) the two views disagree and the operator cannot tell which
     /// number is real — the failure mode this whole tool exists to prevent.
+    ///
+    /// Only for ledgers that fit in `u128`: once any total overflows, the
+    /// group sums themselves exceed `u128::MAX` and cannot be added here.
     fn assert_partitions(label: &str, groups: &BTreeMap<String, Totals>, total: &Totals) {
         let count: usize = groups.values().map(|t| t.count).sum();
         let amount: u128 = groups.values().map(|t| t.amount_atomic).sum();
