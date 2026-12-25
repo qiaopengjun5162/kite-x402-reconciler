@@ -81,10 +81,10 @@ source of that judgement.**
    running instance. The cross-artifact question ("what would this policy do to
    today's ledger?") is `policy check --input`, a pre-flight tool that is
    deliberately *not* on the load path.
-6. **Typos are load errors.** Unknown issue code, unknown key, malformed or
-   duplicated network entry, unknown `fail_on` word: all rejected. A rule that
-   looks enforced and never fires is worse than no rule, because the operator
-   stops looking.
+6. **Typos are load errors.** Unknown issue code, unknown key, a rule code stated
+   twice in `rules`, malformed or duplicated network entry, unknown `fail_on`
+   word: all rejected. A rule that looks enforced and never fires is worse than
+   no rule, because the operator stops looking.
 
 ### Boundaries
 

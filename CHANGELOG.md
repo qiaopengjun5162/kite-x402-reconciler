@@ -152,6 +152,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A duplicate rule key in a policy was resolved last-one-wins, silently
+  discarding the earlier rule.** A JSON object that states `"zero-amount":
+  "error"` and then repeats the key as `"off"` loaded as `off`; the canonical
+  document printed by `policy show` showed only the surviving entry, so a
+  reviewer who read the first rule had no way to see it was dropped. `rules`
+  now deserializes through a visitor that refuses a code seen twice
+  (`duplicate rule for issue code …`) as a load error (exit `1`), the same
+  treatment as an unknown code or a duplicated network entry. The `Policy`
+  type, canonical serialization and digest are unchanged.
+
 - **A policy file saved with a UTF-8 BOM could not be loaded.** Windows
   Notepad and PowerShell `Out-File` prepend U+FEFF, which `str::trim` does not
   remove and `serde_json` rejects at column 1, so every command using

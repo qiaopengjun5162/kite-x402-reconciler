@@ -207,6 +207,32 @@ fn a_misspelled_rule_is_refused_instead_of_ignored() {
 }
 
 #[test]
+fn a_duplicated_rule_key_is_refused_instead_of_last_wins() {
+    // Read the file top to bottom and it says `zero-amount` is an error; a
+    // last-one-wins JSON reader loads `off`, so the reviewed rule that looked
+    // strictest is the one that disappears. That is the same silent-rule
+    // failure as a misspelled code, and it must be a load error (exit 1)
+    // naming the code rather than a policy that quietly judges differently.
+    let policy = Fixture::new(
+        "duplicate-rule",
+        r#"{"version":1,"rules":{"zero-amount":"error","zero-amount":"off"}}"#,
+    );
+    let output = run(
+        &["validate", "--policy", policy.path(), "--input", "-"],
+        Some(WARNING_LEDGER),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a duplicated rule key is a bad artifact, not a clean run: {}",
+        stdout_text(&output)
+    );
+    let err = stderr_text(&output);
+    assert!(err.contains("duplicate rule"), "{err}");
+    assert!(err.contains("zero-amount"), "{err}");
+}
+
+#[test]
 fn an_unreadable_policy_fails_before_the_ledger_is_read() {
     let output = run(
         &[

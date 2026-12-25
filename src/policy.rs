@@ -87,11 +87,53 @@ pub struct Policy {
     #[serde(default)]
     pub networks: Vec<String>,
     /// Per-issue-code severity overrides, keyed by the code the report prints.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_rules")]
     pub rules: BTreeMap<String, Rule>,
     /// Default gate for unattended runs.
     #[serde(default)]
     pub gate: Gate,
+}
+
+/// Deserialize `rules` while refusing a code that appears more than once.
+///
+/// A plain `BTreeMap` deserializer, like most JSON readers, resolves a
+/// duplicated object key last-one-wins. For the reviewed artifact that is a
+/// silent rewrite: a file that opens with `"zero-amount": "error"` and later
+/// repeats the key as `"off"` loads as `off`, and the canonical document
+/// printed by `policy show` never shows the discarded rule. Unknown codes and
+/// duplicated network entries are load errors, so a duplicated rule key is
+/// rejected the same way instead of depending on object key order.
+fn deserialize_rules<'de, D>(deserializer: D) -> Result<BTreeMap<String, Rule>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct RulesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for RulesVisitor {
+        type Value = BTreeMap<String, Rule>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of issue codes to rules")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut rules = BTreeMap::new();
+            while let Some(code) = map.next_key::<String>()? {
+                let rule = map.next_value::<Rule>()?;
+                if rules.insert(code.clone(), rule).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate rule for issue code {code:?}; list each code once"
+                    )));
+                }
+            }
+            Ok(rules)
+        }
+    }
+
+    deserializer.deserialize_map(RulesVisitor)
 }
 
 impl Policy {
@@ -522,6 +564,48 @@ mod tests {
         let loaded = Policy::load(&path).expect("a BOM-prefixed policy file loads");
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded.digest(), parse(plain).digest());
+    }
+
+    #[test]
+    fn a_duplicated_rule_key_is_rejected_instead_of_last_wins() {
+        // A JSON object cannot honestly state two rules for one code. A map
+        // deserializer resolves the duplicate last-one-wins, so a reviewed file
+        // that opens with `"zero-amount": "error"` and ends with the same key
+        // as `"off"` would load as `off` while `policy show` printed only the
+        // survivor — no reader could see which rule was discarded. The same
+        // hazard as a misspelled code, so it is a load error naming the code.
+        for text in [
+            r#"{"version":1,"rules":{"zero-amount":"error","zero-amount":"off"}}"#,
+            r#"{"version":1,"rules":{"zero-amount":"off","zero-amount":"off"}}"#,
+        ] {
+            let err = Policy::parse(text).expect_err("a duplicate rule key must not load");
+            let message = format!("{err:#}");
+            assert!(
+                message.contains("duplicate rule") && message.contains("zero-amount"),
+                "{message}"
+            );
+        }
+
+        // Distinct codes still load, and the canonical form keeps both rules.
+        let policy =
+            parse(r#"{"version":1,"rules":{"zero-amount":"error","invalid-network":"warning"}}"#);
+        assert_eq!(policy.rule_for("zero-amount"), Some(Rule::Error));
+        assert_eq!(policy.rule_for("invalid-network"), Some(Rule::Warning));
+    }
+
+    #[test]
+    fn rules_must_be_a_map_and_the_error_names_what_was_expected() {
+        // `deserialize_rules` owns the `expecting` message. Mutation testing
+        // showed nothing reached the non-map branch, so a type confusion like
+        // `"rules": []` could regress to a generic error that does not tell the
+        // operator what shape the field accepts.
+        let err = Policy::parse(r#"{"version":1,"rules":[]}"#)
+            .expect_err("a rule list is not a rule map");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("a map of issue codes to rules"),
+            "{message}"
+        );
     }
 
     #[test]

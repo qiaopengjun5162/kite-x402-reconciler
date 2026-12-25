@@ -57,7 +57,9 @@ exits `3`, and the HTML file is written before the gate is applied.
 document. It is available on `validate`, `duplicates`, `report` and
 `reconcile`; see [README § Policy as code](../README.md#policy-as-code) for the
 rationale and the schema. A policy file is UTF-8 JSON; a leading UTF-8 BOM is
-ignored and never reaches the canonical form or its digest.
+ignored and never reaches the canonical form or its digest. A rule code that
+appears twice in `rules` is a load error rather than last-one-wins, so a
+duplicated key cannot silently override the rule a reviewer read first.
 
 ```bash
 # Inspect what the tool would actually enforce: canonical form + sha256 digest.

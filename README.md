@@ -228,10 +228,10 @@ Four rules make it an artifact rather than a config blob:
   changing a rule does. Every report records the digest it was judged under
   (`validation.policy`), which is what makes an audit reproducible months
   later.
-- **Typos are fatal.** An unknown issue code, an unknown key, a malformed or
-  duplicated network entry, or a `fail_on` value that is not a CLI word is a
-  load error. A rule that looks enforced and silently never fires is the failure
-  mode this exists to prevent.
+- **Typos are fatal.** An unknown issue code, an unknown key, a rule code stated
+  twice in `rules`, a malformed or duplicated network entry, or a `fail_on`
+  value that is not a CLI word is a load error. A rule that looks enforced and
+  silently never fires is the failure mode this exists to prevent.
 - **Static load, separate pre-flight.** Loading reads exactly one document and
   checks it against facts compiled into the binary — never the clock, the
   network, or another file — so a policy that loads in CI also loads on a
