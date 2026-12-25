@@ -97,6 +97,11 @@ pub struct Policy {
 impl Policy {
     /// Parse and check a policy document.
     pub fn parse(text: &str) -> Result<Self> {
+        // U+FEFF (BOM) is not Unicode White_Space, so neither `trim` nor
+        // serde_json removes it: a policy saved by a Windows editor would fail
+        // with a syntax error at column 1. Strip it like `ingest::parse_records`
+        // does; it never reaches the canonical form, so the digest is unchanged.
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let policy: Self = serde_json::from_str(text).context("invalid policy JSON")?;
         policy.check()?;
         Ok(policy)
@@ -496,6 +501,27 @@ mod tests {
         let canonical = policy.canonical_json();
         assert!(canonical.contains("\"networks\": []"), "{canonical}");
         assert!(canonical.contains("\"fail_on\": \"none\""), "{canonical}");
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_hide_the_policy() {
+        // Policy files are hand-edited and committed; Windows Notepad and
+        // PowerShell `Out-File` save JSON with a leading U+FEFF. `str::trim()`
+        // does not remove it (not White_Space) and serde_json rejects it at
+        // column 1, so the policy failed to load with a misleading syntax
+        // error. The BOM must be stripped before parsing, and must not change
+        // the digest: it is not part of the meaning.
+        let plain = r#"{"version":1,"networks":["eip155:2424"],"gate":{"fail_on":"error"}}"#;
+        let with_bom = format!("\u{FEFF}{plain}");
+        let parsed = Policy::parse(&with_bom).expect("a BOM is not part of the policy");
+        assert_eq!(parsed.digest(), parse(plain).digest());
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("kite-policy-bom-{}.json", std::process::id()));
+        std::fs::write(&path, &with_bom).unwrap();
+        let loaded = Policy::load(&path).expect("a BOM-prefixed policy file loads");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(loaded.digest(), parse(plain).digest());
     }
 
     #[test]

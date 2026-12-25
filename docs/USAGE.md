@@ -56,7 +56,8 @@ exits `3`, and the HTML file is written before the gate is applied.
 `--policy <FILE>` replaces the built-in judgement with one committed JSON
 document. It is available on `validate`, `duplicates`, `report` and
 `reconcile`; see [README § Policy as code](../README.md#policy-as-code) for the
-rationale and the schema.
+rationale and the schema. A policy file is UTF-8 JSON; a leading UTF-8 BOM is
+ignored and never reaches the canonical form or its digest.
 
 ```bash
 # Inspect what the tool would actually enforce: canonical form + sha256 digest.

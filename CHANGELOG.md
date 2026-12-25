@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A policy file saved with a UTF-8 BOM could not be loaded.** Windows
+  Notepad and PowerShell `Out-File` prepend U+FEFF, which `str::trim` does not
+  remove and `serde_json` rejects at column 1, so every command using
+  `--policy` failed with `invalid policy JSON: expected value at line 1 column
+  1`. `Policy::parse` now strips the leading BOM the same way record ingestion
+  does; it never reaches the canonical form, so the digest is unchanged.
+
 - **A malformed transaction hash was folded into a fabricated match or
   duplicate.** `normalize_hash` lowercased every non-blank string, so
   `Pending` and `pending` — both flagged `invalid-transaction` — paired as
