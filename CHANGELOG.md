@@ -150,6 +150,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Piping CLI output into a reader that closes early (`| head`) **panicked with
+  exit 101**. Rust ignores SIGPIPE, so `print!` turned `BrokenPipe` into a
+  panic outside the `0/1/2/3` exit-code contract. All stdout writes now go
+  through one `emit` helper that treats `BrokenPipe` as a clean exit and maps
+  other I/O errors to runtime failure (1).
+
 - A summary total **depended on export row order** once amounts exceeded
   `u128::MAX`. A running `checked_add` kept `[u128::MAX, 1, 1]` at `MAX` and
   dropped both ones, while `[1, 1, u128::MAX]` kept `2` and dropped `MAX`.

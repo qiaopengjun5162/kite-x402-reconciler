@@ -294,12 +294,66 @@ impl Failure {
     }
 }
 
+/// Write rendered output to stdout, treating a closed pipe as a clean exit.
+///
+/// Rust ignores SIGPIPE, so `print!` receives `BrokenPipe` and panics with exit
+/// 101 when a reader pipes into `head`. That is outside the `0/1/2/3` contract:
+/// a downstream consumer that stopped listening is not a ledger failure.
+fn emit(text: &str) -> std::result::Result<(), Failure> {
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    write_output(&mut handle, text)
+}
+
+/// Classify a write failure on the output stream. Taking the writer as a
+/// parameter lets the classification itself be tested without depending on
+/// platform-specific ways of producing a non-BrokenPipe stdout error.
+fn write_output(writer: &mut impl std::io::Write, text: &str) -> std::result::Result<(), Failure> {
+    match writer.write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(Failure::Runtime(err.into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingWriter(std::io::ErrorKind);
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(self.0))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stdout_write_errors_are_classified_not_all_swallowed() {
+        assert!(
+            write_output(&mut FailingWriter(std::io::ErrorKind::BrokenPipe), "x").is_ok(),
+            "a reader that closed the pipe is a clean exit"
+        );
+        assert!(
+            matches!(
+                write_output(&mut FailingWriter(std::io::ErrorKind::Other), "x"),
+                Err(Failure::Runtime(_))
+            ),
+            "other I/O errors must still fail as runtime errors"
+        );
+    }
+}
+
 fn run() -> std::result::Result<ExitCode, Failure> {
     let cli = Cli::parse();
     match cli.command {
         Command::Ingest { input, format } => {
             let records = read_records(input.as_deref()).context("failed to read records")?;
-            print!("{}", render_records(&records, format));
+            emit(&render_records(&records, format))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Validate {
@@ -329,13 +383,13 @@ fn run() -> std::result::Result<ExitCode, Failure> {
                 gate,
                 review.policy.as_deref(),
             );
-            print!("{}", render_validation(&report, format));
+            emit(&render_validation(&report, format))?;
             Ok(gate_status(gate, &report))
         }
         Command::Summary { input, format } => {
             let records = read_records(input.as_deref()).context("failed to read records")?;
             let summary = summarize(&records);
-            print!("{}", render_summary(&summary, format));
+            emit(&render_summary(&summary, format))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Duplicates {
@@ -358,7 +412,7 @@ fn run() -> std::result::Result<ExitCode, Failure> {
             // matching nothing, which would report every ledger as clean.
             let duplicates =
                 report.filtered(|issue| validate::DUPLICATE_CODES.contains(&issue.code));
-            print!("{}", render_validation(&duplicates, format));
+            emit(&render_validation(&duplicates, format))?;
             Ok(gate_status(audit.gate, &duplicates))
         }
         Command::Report {
@@ -379,7 +433,7 @@ fn run() -> std::result::Result<ExitCode, Failure> {
             );
             let body = render_full_report(&summary, &report, format);
             if output.as_os_str() == "-" {
-                print!("{body}");
+                emit(&body)?;
             } else {
                 std::fs::write(&output, body)
                     .with_context(|| format!("failed to write {}", output.display()))?;
@@ -412,7 +466,7 @@ fn run() -> std::result::Result<ExitCode, Failure> {
                 .with_context(|| format!("failed to read {}", facilitator.display()))?;
             let diff = reconcile_ledgers(&local_records, &facilitator_records)
                 .with_policy(audit.provenance(review.policy.as_deref()));
-            print!("{}", render_diff(&diff, format));
+            emit(&render_diff(&diff, format))?;
             Ok(gate_counts(audit.gate, diff.errors(), diff.warnings()))
         }
         Command::Decode { header, format } => {
@@ -431,12 +485,12 @@ fn run() -> std::result::Result<ExitCode, Failure> {
                 }
             };
             let record = decode_payment_response(&value).context("failed to decode header")?;
-            print!("{}", render_records(std::slice::from_ref(&record), format));
+            emit(&render_records(std::slice::from_ref(&record), format))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Sample { format } => {
             let records = sample_records();
-            print!("{}", render_records(&records, format));
+            emit(&render_records(&records, format))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Policy { command } => run_policy(command),
@@ -472,7 +526,7 @@ fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> 
             format,
         } => {
             let audit = Policy::load(&path)?;
-            print!("{}", policy_document(&audit, &path, format));
+            emit(&policy_document(&audit, &path, format))?;
             Ok(ExitCode::SUCCESS)
         }
         PolicyCommand::Check {
@@ -486,7 +540,7 @@ fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> 
             let Some(input) = input else {
                 // Loading *is* the check: every failure it can report is a
                 // fact this build already knows.
-                print!("{}", policy_document(&audit, &path, format));
+                emit(&policy_document(&audit, &path, format))?;
                 return Ok(ExitCode::SUCCESS);
             };
             let records = read_records(Some(&input))
@@ -498,7 +552,7 @@ fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> 
                     serde_json::to_string_pretty(&check).expect("a check always serializes")
                 }
             };
-            print!("{body}");
+            emit(&body)?;
             Ok(if check.fails_gate {
                 ExitCode::from(EXIT_GATE_FAILED)
             } else {
@@ -519,7 +573,7 @@ fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> 
                     serde_json::to_string_pretty(&diff).expect("a diff always serializes")
                 }
             };
-            print!("{body}");
+            emit(&body)?;
             if diff.weakens() {
                 // Say why the status is 3, in the terms a reviewer cares
                 // about: not "the command failed" but "something is now

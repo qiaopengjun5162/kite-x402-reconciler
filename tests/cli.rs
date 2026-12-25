@@ -853,3 +853,36 @@ fn cli_reconcile_network_mismatch_trips_the_error_gate() {
     assert_eq!(gated.status.code(), Some(3));
     assert!(stdout_text(&gated).contains("network mismatches: 1"));
 }
+
+#[test]
+fn cli_does_not_panic_when_stdout_closes_early() {
+    // Piping output into `head` closes the read end while the CLI is still
+    // writing. Rust ignores SIGPIPE by default, so print! receives BrokenPipe
+    // and panics with exit 101 — outside the 0/1/2/3 exit-code contract.
+    let mut body = String::from("[");
+    for i in 0..4000 {
+        if i > 0 {
+            body.push(',');
+        }
+        body.push_str(&format!(
+            r#"{{"success":true,"transaction":"0x{i:x}","network":"eip155:2424","amount":"100"}}"#
+        ));
+    }
+    body.push(']');
+    let ledger = TempLedger::new("broken-pipe", &body);
+    let mut child = bin()
+        .args(["summary", "--input", ledger.path(), "--format", "csv"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+    // Close the read end before the CLI writes anything, so the first write
+    // deterministically hits EPIPE rather than racing with the pipe buffer.
+    drop(child.stdout.take());
+    let status = child.wait().expect("wait");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "a closed pipe must exit cleanly, not panic or report a ledger failure"
+    );
+}
