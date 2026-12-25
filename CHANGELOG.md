@@ -152,6 +152,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A malformed transaction hash was folded into a fabricated match or
+  duplicate.** `normalize_hash` lowercased every non-blank string, so
+  `Pending` and `pending` — both flagged `invalid-transaction` — paired as
+  one settlement in `reconcile` (hiding two one-sided findings) and were
+  reported as a `duplicate-transaction` error by `validate`. Only a hex
+  spelling (`0x`/`0X` + hex digits) now folds case and keeps a `0x` prefix;
+  an opaque or malformed spelling keeps its case, matching the payer and
+  nonce identity rules. `normalize_hash` and `normalize_nonce` share the one
+  hex-identity helper.
+
 - `format_atomic` **silently dropped the decimal scale above 38 decimals**.
   `10^decimals` is computed in `u128`, so for `decimals > 38` the
   `checked_pow` branch returned the raw integer — `format_atomic(1, 39)` gave

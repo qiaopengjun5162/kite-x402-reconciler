@@ -114,31 +114,41 @@ pub struct SettlementRecord {
     pub nonce: Option<String>,
 }
 
-/// Canonicalize a hex identifier: trim surrounding whitespace and lowercase.
+/// Canonicalize a trimmed identifier that has a hex identity: `0x`/`0X`
+/// followed by hex digits folds to lowercase behind a `0x` prefix.
 ///
-/// This is the single definition of identity normalization in the crate.
-/// Transaction hashes and EVM addresses are both case-insensitive hex that
-/// arrive from hand-edited exports and mixed-case logs, so every comparison
-/// key goes through here and can never disagree about what counts as "the
-/// same" value. `None` means "not identifiable" (empty / whitespace only).
-fn normalize_hex_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_ascii_lowercase())
+/// A hex string is the same value in either case; an opaque or malformed
+/// spelling (`Pending`, `0xZZ`) is not, so it keeps its case verbatim — folding
+/// it would merge values that are not the same identifier.
+fn canonicalize_hex(trimmed: &str) -> String {
+    let hex_body = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"));
+    match hex_body {
+        Some(body) if !body.is_empty() && body.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            format!("0x{}", body.to_ascii_lowercase())
+        }
+        _ => trimmed.to_owned(),
     }
 }
 
 /// Normalize a settlement transaction hash into the identity key every
 /// comparison in this crate must use.
 ///
-/// `0xABCD` and ` 0xabcd ` denote the same on-chain settlement. Both
+/// A hex hash (`0x`/`0X` + hex digits) has no case, so `0xABCD` and ` 0xabcd `
+/// denote the same on-chain settlement. An opaque or malformed spelling
+/// (`"Pending"`, `0xZZ`) has no hex identity — keep it verbatim so two
+/// different values cannot be folded into one settlement and mispair. Both
 /// reconciliation pairing and duplicate detection rely on this function so
 /// they can never disagree about what counts as the same hash.
 #[must_use]
 pub fn normalize_hash(raw: &str) -> Option<String> {
-    normalize_hex_id(raw)
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(canonicalize_hex(trimmed))
+    }
 }
 
 /// Whether `value` is `0x` (or `0X`) followed by exactly `hex_len` ASCII hex
@@ -197,15 +207,7 @@ pub fn normalize_nonce(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let hex_body = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"));
-    match hex_body {
-        Some(body) if !body.is_empty() && body.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            Some(format!("0x{}", body.to_ascii_lowercase()))
-        }
-        _ => Some(trimmed.to_owned()),
-    }
+    Some(canonicalize_hex(trimmed))
 }
 
 impl SettlementRecord {
@@ -265,6 +267,17 @@ mod tests {
         assert_eq!(normalize_hash("0xabCD"), Some("0xabcd".to_owned()));
         assert_eq!(normalize_hash(""), None);
         assert_eq!(normalize_hash("   "), None);
+    }
+
+    #[test]
+    fn normalize_hash_folds_only_hex_case() {
+        // Only a hex spelling has a case-insensitive identity. Folding an
+        // opaque/malformed value would merge two different settlements.
+        assert_eq!(normalize_hash("0XABcd"), Some("0xabcd".to_owned()));
+        assert_eq!(normalize_hash("  Pending  "), Some("Pending".to_owned()));
+        assert_eq!(normalize_hash("0xZZ"), Some("0xZZ".to_owned()));
+        assert_eq!(normalize_hash("0x"), Some("0x".to_owned()));
+        assert_ne!(normalize_hash("Pending"), normalize_hash("pending"));
     }
 
     #[test]

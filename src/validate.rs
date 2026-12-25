@@ -596,6 +596,32 @@ mod tests {
     }
 
     #[test]
+    fn malformed_transaction_case_is_not_folded_into_a_duplicate() {
+        // `Pending` and `pending` are two opaque strings flagged as
+        // `invalid-transaction`, not two spellings of one settlement. Folding
+        // them would report a duplicate-transaction error that never happened.
+        let report = validate_all(&[
+            record("eip155:1", "Pending", None),
+            record("eip155:1", "pending", None),
+        ]);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == "duplicate-transaction"),
+            "a malformed transaction must not be case-folded into a duplicate"
+        );
+        assert_eq!(
+            report
+                .issues
+                .iter()
+                .filter(|i| i.code == "invalid-transaction")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn detects_replayed_nonce_per_payer() {
         let payer = format!("0x{}", "c".repeat(40));
         let mut a = record("eip155:1", "0x1", None);

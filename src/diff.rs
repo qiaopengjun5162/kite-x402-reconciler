@@ -21,9 +21,11 @@
 //! # Matching
 //!
 //! Records are matched on the settlement transaction hash, which is the only
-//! identifier both sides are guaranteed to share. It is normalized by trimming
-//! whitespace and lowercasing, because hex hashes reach us from hand-edited
-//! exports and mixed-case logs. The CAIP-2 network must then agree before the
+//! identifier both sides are guaranteed to share. A hex hash (`0x` + hex
+//! digits) is normalized by trimming whitespace and folding its case, because
+//! hex reaches us from hand-edited exports and mixed-case logs; a malformed or
+//! opaque spelling keeps its case, so two different values cannot be folded
+//! into one settlement. The CAIP-2 network must then agree before the
 //! pair can be called a match; network identifiers are trimmed but **not**
 //! case-folded, since CAIP-2 references may be case-sensitive.
 //!
@@ -505,6 +507,21 @@ mod tests {
         let diff = reconcile(&[rec("  0xAABB  ", Some("1"))], &[rec("0xaabb", Some("1"))]);
         assert_eq!(diff.matched, 1);
         assert_eq!(diff.errors(), 0);
+    }
+
+    #[test]
+    fn malformed_transactions_are_not_paired_across_case() {
+        // A value that is not hex (`Pending`, `0xZZ`) has no case-insensitive
+        // identity. Folding it would pair two unidentified claims as one clean
+        // settlement and hide both one-sided findings.
+        let diff = reconcile(
+            &[rec("Pending", Some("100"))],
+            &[rec("pending", Some("100"))],
+        );
+        assert_eq!(diff.matched, 0, "a malformed hash must not pair by case");
+        assert_eq!(diff.only_local.len(), 1);
+        assert_eq!(diff.only_facilitator.len(), 1);
+        assert_eq!(diff.errors(), 2);
     }
 
     #[test]

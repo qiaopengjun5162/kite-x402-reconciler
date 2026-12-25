@@ -170,6 +170,11 @@ whitespace is not part of either value, a hex nonce (`0x` + hex digits) is
 case-insensitive like every other hex identifier, and an opaque nonce keeps its
 case. A blank nonce counts as absent, not as a nonce shared by every record.
 
+A transaction hash follows the same rule: a hex spelling (`0x` + hex digits) is
+trimmed and case-insensitive for both duplicate detection and reconciliation,
+while an opaque or malformed spelling keeps its case, so `Pending` and
+`pending` are two unidentified records rather than one settlement.
+
 ## Validation codes
 
 | Code | Severity | Meaning |
@@ -177,7 +182,7 @@ case. A blank nonce counts as absent, not as a nonce shared by every record.
 | `failure-without-reason` | error | `success=false` with no error info |
 | `invalid-network` | error | Not a CAIP-2 `namespace:reference` |
 | `invalid-amount` | error | Amount is not a non-negative integer |
-| `duplicate-transaction` | error | Same `transaction` appears twice |
+| `duplicate-transaction` | error | Same `transaction` appears twice; a hex hash is trimmed and case-insensitive, an opaque spelling keeps its case |
 | `duplicate-nonce` | error | Same `(payer, nonce)` appears twice; both sides are trimmed, and a hex nonce is case-insensitive |
 | `missing-transaction` | error | Empty transaction hash |
 | `success-with-reason` | warning | `success=true` but an error reason is set |
