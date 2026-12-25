@@ -782,15 +782,19 @@ mod tests {
     }
 
     #[test]
-    fn a_second_of_sixty_is_only_a_leap_second_at_the_end_of_a_minute() {
+    fn a_second_of_sixty_is_only_a_leap_second_at_the_end_of_the_utc_day() {
         // Pinned at the validator, not just in `time`, because this is the one
-        // accepted-set change a user can see: `00:00:60Z` used to pass.
+        // accepted-set change a user can see: `00:00:60Z` and `12:59:60Z` are
+        // not leap seconds anywhere in the calendar; only the last second of a
+        // UTC day is (`23:59:60Z`, or its equivalent under a zone offset).
         let mut leap = record("eip155:1", &format!("0x{}", "c".repeat(64)), Some("1"));
         leap.timestamp = Some("2026-11-17T23:59:60Z".into());
-        let mut not_leap = record("eip155:1", &format!("0x{}", "d".repeat(64)), Some("1"));
+        let mut midday = record("eip155:1", &format!("0x{}", "d".repeat(64)), Some("1"));
+        midday.timestamp = Some("2026-11-17T12:59:60Z".into());
+        let mut not_leap = record("eip155:1", &format!("0x{}", "e".repeat(64)), Some("1"));
         not_leap.timestamp = Some("2026-11-17T00:00:60Z".into());
 
-        let report = validate_all(&[leap, not_leap]);
+        let report = validate_all(&[leap, midday, not_leap]);
         let flagged: Vec<usize> = report
             .issues
             .iter()
@@ -799,7 +803,7 @@ mod tests {
             .collect();
         assert_eq!(
             flagged,
-            vec![1],
+            vec![1, 2],
             "only the timestamp that cannot be a leap second is flagged"
         );
     }

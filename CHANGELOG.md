@@ -129,13 +129,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   was adopted — the obvious replacement parses the Temporal ISO 8601 dialect,
   which accepts `20261201T000000Z`, `+0800`, `+08` and even an out-of-range
   `+24:00` offset, so taking it would have silently widened what `validate`
-  calls "not RFC 3339". The accepted set is instead pinned by 25 accepted and 39
+  calls "not RFC 3339". The accepted set is instead pinned by 25 accepted and 42
   rejected inputs in the module's tests, and the calendar arithmetic is checked
   over a full 400-year Gregorian cycle in both directions. `deny.toml` no longer
   ignores any advisory. Two edges are deliberate: a single space may still stand
   in for `T` (RFC 3339 §5.6 note 6, which `chrono` also accepted), and second
-  `60` is accepted only at `:59` — `00:00:60Z`, which `chrono` accepted, is not
-  a leap second anywhere in the calendar. A third is new: because the offset is
+  `60` is accepted only for a leap second, i.e. when the instant lands on
+  `23:59:59` UTC after the offset is applied — `00:00:60Z` and `12:59:60Z`,
+  which a wall-clock-minute check let through, are not leap seconds anywhere
+  in the calendar. A third is new: because the offset is
   applied before the day is named, a timestamp whose UTC day falls outside year
   `0000`-`9999` is out of range rather than rendered as a five-digit or wrapped
   year. The library grows one additive entry point (`time::parse_utc`); no
@@ -162,6 +164,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   overflowed `u128::MAX`; `renderReport` only displayed `total.amount_atomic`.
   It now renders the same two warnings, matching what the downloadable report
   says for the same ledger bytes.
+
+- Documentation still described the old leap-second rule (`second 60` accepted
+  at wall-clock `:59`) after the parser moved to the UTC-day-end rule, and
+  `Totals::amount_unavailable` was documented as counting every record rather
+  than successful ones. Corrected in `time`, USAGE, the testing table and the
+  RFCs; the validator test now also rejects `12:59:60Z` explicitly.
 
 - Piping CLI output into a reader that closes early (`| head`) **panicked with
   exit 101**. Rust ignores SIGPIPE, so `print!` turned `BrokenPipe` into a

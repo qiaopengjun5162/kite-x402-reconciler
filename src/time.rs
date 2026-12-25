@@ -52,8 +52,9 @@ impl fmt::Display for UtcDate {
 ///
 /// Two tolerances are deliberate. A single space may replace `T` (RFC 3339
 /// §5.6 note 6), because generic datetime formatters emit that form and the
-/// day bucket is unaffected. A second value of `60` is accepted only where a
-/// leap second can occur, at `:59`, and is bucketed with it.
+/// day bucket is unaffected. A second value of `60` is accepted only for a
+/// leap second — the instant must land on `23:59:59` UTC after the offset is
+/// applied — and is bucketed with `:59`.
 ///
 /// Fractional seconds are validated but not carried: RFC 3339 allows any
 /// number of digits, and none of them can move the timestamp across a day

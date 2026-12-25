@@ -97,9 +97,12 @@ source of that judgement.**
   discrepancy is not a matter of taste, so a policy does not retune those
   severities. It contributes the gate and the provenance there, and the RFC says
   so rather than pretending the two surfaces are identical.
-- **CSV has no provenance.** A CSV table has nowhere to put a digest without
-  breaking parsers, so audits that need the trail use JSON or HTML. Documented,
-  not silently inconsistent.
+- **CSV provenance is appended, never inserted.** The original boundary said a
+  CSV table had nowhere to put a digest without breaking parsers. The shipped
+  resolution appends three trailing columns — `policy_digest,policy_gate,
+  policy_source` — after the original columns, so positional readers keep
+  working, and a judged ledger with no finding rows emits one carrier row that
+  carries them. Documented in USAGE.md and covered by the CSV tests.
 
 ## Cost
 

@@ -68,7 +68,7 @@ pub fn parse_utc(input: &str) -> Option<UtcDate>;
 - One function, two call sites: `validate` asks `.is_none()`, `reconcile` asks
   for the day. There is no second parser to drift.
 - The accepted set is pinned by two tables in the module — 25 accepted inputs
-  with the UTC day each must produce, and 39 rejected inputs. The rejected table
+  with the UTC day each must produce, and 42 rejected inputs. The rejected table
   is where the jiff trap lives: `20261201T000000Z`, `+0800`, `+08`, `+24:00`,
   `T00:00Z`, `,5Z` are all rejected *on purpose*, with the reason beside them.
 - Calendar arithmetic is Howard Hinnant's `days_from_civil` /

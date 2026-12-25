@@ -191,7 +191,9 @@ case. A blank nonce counts as absent, not as a nonce shared by every record.
 a `Z` or `±HH:MM` offset; a single space may stand in for `T`. Offsets without a
 colon (`+0800`), an offset hour of 24, the basic format (`20261201T000000Z`) and
 a missing seconds field are rejected, as are impossible dates. Second `60` is
-accepted only at `:59`, where a leap second can occur, and is bucketed with it.
+accepted only for a leap second — the instant must land on `23:59:59` UTC after
+the offset is applied (`23:59:60Z`, or `18:59:60-05:00`) — and is bucketed
+with `:59`.
 
 Every code above can be retuned by a policy's `rules` map (`error`, `warning` or
 `off`). The severity column is the built-in default, i.e. what a run without a
