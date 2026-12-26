@@ -220,7 +220,7 @@ function renderDiff(d) {
     const tbody = el('tbody');
     items.forEach((it) => {
       const tr = el('tr');
-      cells(it).forEach((c) => tr.appendChild(el('td', null, c === undefined ? '—' : c)));
+      cells(it).forEach((c) => tr.appendChild(el('td', null, c == null ? '—' : c)));
       tbody.appendChild(tr);
     });
     t.appendChild(tbody); host.appendChild(t);

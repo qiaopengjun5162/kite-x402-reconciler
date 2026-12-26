@@ -260,6 +260,34 @@ mod tests {
     }
 
     #[test]
+    fn the_page_does_not_print_json_null_for_a_missing_amount() {
+        // An amount mismatch may carry `null` on the side that omitted the
+        // amount (`AmountMismatch` has no skip_serializing_if). CLI text and
+        // HTML show `(none)` and CSV leaves the cell empty; the browser used
+        // to render the literal word `null` into the table, making a missing
+        // amount look like a value the facilitator reported.
+        let local =
+            json!([{"success":true,"transaction":"0x1","network":"eip155:1","amount":"100"}])
+                .to_string();
+        let facilitator =
+            json!([{"success":true,"transaction":"0x1","network":"eip155:1"}]).to_string();
+        let pair = json!({ "local": local, "facilitator": facilitator }).to_string();
+        let diff = build_diff(&pair).expect("valid pair");
+        let value = serde_json::to_value(&diff).expect("serializes");
+        assert_eq!(value["amount_mismatch"][0]["local_amount"], "100");
+        assert!(
+            value["amount_mismatch"][0]["facilitator_amount"].is_null(),
+            "the payload carries a literal null for the missing amount"
+        );
+
+        let body = page_function("renderDiff");
+        assert!(
+            body.contains("c == null"),
+            "renderDiff must treat a JSON null cell as a missing value, not print `null`: {body}"
+        );
+    }
+
+    #[test]
     fn the_page_reads_the_payload_as_data() {
         // The page is plain JS over the JSON the endpoints return, so a payload
         // field is reachable and a Rust method is not. `LedgerDiff::errors`
@@ -298,6 +326,51 @@ mod tests {
                     "the page reads `{root}.{name}`, which the payload does not carry"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_page_reads_diff_item_fields_the_payload_carries() {
+        // The four finding tables iterate items with `(x) => [...]`, and
+        // `the_page_reads_the_payload_as_data` only scans `s.`, `v.` and `d.`
+        // references — a renamed field on `AmountMismatch` or `DiffEntry`
+        // would render an empty column with every test staying green.
+        let local = r#"[
+            {"success":true,"transaction":"0x1","network":"eip155:1","amount":"100","payer":"0xaaa"},
+            {"success":true,"transaction":"0x2","network":"eip155:1","amount":"200","payer":"0xaaa"},
+            {"success":true,"transaction":"0x3","network":"eip155:1","amount":"300","payer":"0xaaa"}
+        ]"#;
+        let facilitator = r#"[
+            {"success":true,"transaction":"0x1","network":"eip155:1","amount":"101","payer":"0xaaa"},
+            {"success":true,"transaction":"0x2","network":"eip155:2424","amount":"200","payer":"0xaaa"},
+            {"success":true,"transaction":"0x4","network":"eip155:1","amount":"400","payer":"0xaaa"}
+        ]"#;
+        let pair = json!({ "local": local, "facilitator": facilitator }).to_string();
+        let diff = build_diff(&pair).expect("both ledgers parse");
+        assert_eq!(diff.amount_mismatch.len(), 1);
+        assert_eq!(diff.network_mismatch.len(), 1);
+        assert_eq!(diff.only_local.len(), 1);
+        assert_eq!(diff.only_facilitator.len(), 1);
+        let value = serde_json::to_value(&diff).expect("serializes");
+        let mut keys = std::collections::BTreeSet::new();
+        for list in [
+            "amount_mismatch",
+            "network_mismatch",
+            "only_local",
+            "only_facilitator",
+        ] {
+            for item in value[list].as_array().expect("an array") {
+                keys.extend(item.as_object().expect("an object").keys().cloned());
+            }
+        }
+        let references = page_references(page_function("renderDiff"), "x");
+        assert!(!references.is_empty(), "the page should use `x.`");
+        for (name, called) in references {
+            assert!(!called, "the page calls `x.{name}()`; diff items are JSON");
+            assert!(
+                keys.contains(&name),
+                "the page reads `x.{name}`, which no diff item carries"
+            );
         }
     }
 

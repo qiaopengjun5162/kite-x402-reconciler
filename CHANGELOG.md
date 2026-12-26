@@ -152,6 +152,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The local web UI printed the literal word `null` for a missing amount in
+  an amount mismatch.** `AmountMismatch` serializes absent amounts as JSON
+  `null`, while the table cell only replaced `undefined` with `—`; CLI text
+  and HTML show `(none)` and CSV leaves the cell empty for the same pair. The
+  page now treats `null` and `undefined` alike. Also added a contract test
+  checking that every `x.<field>` read by the four finding tables exists on
+  the `/api/reconcile` payload, so a future field rename cannot silently blank
+  a column.
+
 - **A repeated JSON key in a settlement record silently rewrote the
   record.** `ingest` parsed through `serde_json::Value`, which resolves a
   duplicated object key last-one-wins: `{"amount":"100","amount":"999"}`
