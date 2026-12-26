@@ -152,6 +152,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A repeated JSON key in a settlement record silently rewrote the
+  record.** `ingest` parsed through `serde_json::Value`, which resolves a
+  duplicated object key last-one-wins: `{"amount":"100","amount":"999"}`
+  became `999`, and `{"success":false,"success":true,...}` turned a failed
+  settlement into a successful one with exit `0`. Ledger files, JSONL lines
+  and decoded `PAYMENT-RESPONSE` payloads now parse through a visitor that
+  refuses a key seen twice (`duplicate key "…" in ledger object`) as a load
+  error (exit `1`), matching the treatment of a duplicated rule key in a
+  policy. Valid inputs, output formats and exit codes are otherwise unchanged.
+
 - **A duplicate rule key in a policy was resolved last-one-wins, silently
   discarding the earlier rule.** A JSON object that states `"zero-amount":
   "error"` and then repeats the key as `"off"` loaded as `off`; the canonical

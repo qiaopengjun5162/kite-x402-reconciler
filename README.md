@@ -58,6 +58,10 @@ Input can be a JSON array, JSONL (one object per line), or a single object. Use 
 cat ledger.jsonl | kite-x402-reconciler summary --format json
 ```
 
+A JSON object that repeats a key is a load error (exit `1`) rather than
+last-one-wins: a second `success` key cannot silently turn a failed settlement
+into a successful one.
+
 ## Commands
 
 | Command | What it does |

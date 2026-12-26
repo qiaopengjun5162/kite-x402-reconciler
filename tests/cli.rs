@@ -183,6 +183,26 @@ fn cli_ingest_csv_pipeline() {
 }
 
 #[test]
+fn cli_rejects_a_ledger_record_with_a_repeated_field() {
+    // A repeated JSON key is resolved last-one-wins by common parsers. Here it
+    // would flip this failed settlement to `success: true` and exit 0, so the
+    // CLI must refuse the input as a load error instead.
+    let ledger = r#"[{"success":false,"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}]"#;
+    let output = run(&["ingest", "--input", "-"], Some(ledger));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "an ambiguous record is a runtime load error, not a clean ledger"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("duplicate key \"success\""),
+        "the refusal must name the repeated field: {stderr}"
+    );
+    assert!(output.stdout.is_empty(), "nothing should be emitted");
+}
+
+#[test]
 fn cli_csv_neutralizes_formulas_from_an_external_ledger() {
     // A payer is arbitrary text from a payment response. Spreadsheets evaluate
     // cells beginning with these characters even when RFC 4180 quotes them,

@@ -5,6 +5,8 @@ use std::io::Read;
 use std::path::Path;
 
 use base64::Engine;
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::errors::{ReconcileError, Result};
@@ -42,22 +44,33 @@ pub fn parse_records(text: &str) -> Result<Vec<SettlementRecord>> {
         return Ok(Vec::new());
     }
 
-    // Try a single JSON value first.
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        return match value {
-            Value::Array(items) => items
-                .into_iter()
-                // Each element goes through the same envelope decoding as the
-                // single-object path, so a bulk array of `paymentResponse`
-                // wrappers (documented in USAGE.md) works too — not just an
-                // array of bare records.
-                .map(|item| decode_record_value(&ValueObject(item)))
-                .collect(),
-            Value::Object(_) => Ok(vec![decode_record_value(&ValueObject(value))?]),
-            _ => Err(ReconcileError::Decode(
-                "top-level JSON must be an object or array".into(),
-            )),
-        };
+    // Try a single JSON value first. `CheckedValue` rejects a repeated object
+    // key, which `serde_json::Value` would silently resolve last-one-wins.
+    match serde_json::from_str::<CheckedValue>(trimmed) {
+        Ok(checked) => {
+            return match checked.0 {
+                Value::Array(items) => items
+                    .into_iter()
+                    // Each element goes through the same envelope decoding as the
+                    // single-object path, so a bulk array of `paymentResponse`
+                    // wrappers (documented in USAGE.md) works too — not just an
+                    // array of bare records.
+                    .map(|item| decode_record_value(CheckedValue(item)))
+                    .collect(),
+                Value::Object(_) => Ok(vec![decode_record_value(checked)?]),
+                _ => Err(ReconcileError::Decode(
+                    "top-level JSON must be an object or array".into(),
+                )),
+            };
+        }
+        // A duplicate key is a data error found while parsing the whole
+        // document, not a syntax error to heal by re-trying line by line. A
+        // pretty-printed object with a repeated field must say so instead of
+        // falling through to JSON Lines and failing on line 1 with "EOF".
+        Err(err) if err.classify() == serde_json::error::Category::Data => {
+            return Err(ReconcileError::Decode(format!("invalid record: {err}")));
+        }
+        Err(_) => {}
     }
 
     // Fall back to JSON Lines.
@@ -67,10 +80,10 @@ pub fn parse_records(text: &str) -> Result<Vec<SettlementRecord>> {
         if line.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(line).map_err(|e| {
+        let value: CheckedValue = serde_json::from_str(line).map_err(|e| {
             ReconcileError::Decode(format!("line {}: invalid JSON: {e}", index + 1))
         })?;
-        out.push(decode_record_value(&ValueObject(value))?);
+        out.push(decode_record_value(value)?);
     }
     if out.is_empty() {
         Err(ReconcileError::Decode("no records found in input".into()))
@@ -79,10 +92,94 @@ pub fn parse_records(text: &str) -> Result<Vec<SettlementRecord>> {
     }
 }
 
-/// Tiny newtype so we can pass a `&Value` that is guaranteed to be an object.
-struct ValueObject(Value);
+/// A parsed JSON value whose object keys are guaranteed unique.
+///
+/// `serde_json::Value` resolves a repeated object key last-one-wins, which in
+/// a ledger silently rewrites the record the operator handed over: a second
+/// `amount` replaces the first, and a second `success` can flip a failed
+/// settlement into a successful one with exit code 0. A policy document
+/// already refuses a repeated rule key; ingestion refuses a repeated record
+/// key for the same reason — a value the format cannot represent faithfully is
+/// a load error, not a guess.
+struct CheckedValue(Value);
 
-fn decode_record_value(value: &ValueObject) -> Result<SettlementRecord> {
+struct CheckedValueVisitor;
+
+impl<'de> Visitor<'de> for CheckedValueVisitor {
+    type Value = CheckedValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::Number(value.into())))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::Number(value.into())))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> std::result::Result<CheckedValue, E> {
+        // JSON has no NaN/Infinity literal; mirror `serde_json::Value`
+        // by mapping a non-finite float to null instead of failing.
+        Ok(CheckedValue(
+            serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number),
+        ))
+    }
+
+    fn visit_str<E>(self, value: &str) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E>(self, value: String) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<CheckedValue, E> {
+        Ok(CheckedValue(Value::Null))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<CheckedValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<CheckedValue>()? {
+            items.push(item.0);
+        }
+        Ok(CheckedValue(Value::Array(items)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<CheckedValue, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate key {key:?} in ledger object"
+                )));
+            }
+            let value = map.next_value::<CheckedValue>()?;
+            object.insert(key, value.0);
+        }
+        Ok(CheckedValue(Value::Object(object)))
+    }
+}
+
+impl<'de> Deserialize<'de> for CheckedValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(CheckedValueVisitor)
+    }
+}
+
+fn decode_record_value(value: CheckedValue) -> Result<SettlementRecord> {
     let object = match &value.0 {
         Value::Object(map) => map,
         _ => {
@@ -100,7 +197,7 @@ fn decode_record_value(value: &ValueObject) -> Result<SettlementRecord> {
         }
     }
 
-    serde_json::from_value(value.0.clone())
+    serde_json::from_value(value.0)
         .map_err(|e| ReconcileError::Decode(format!("invalid record: {e}")))
 }
 
@@ -112,9 +209,11 @@ pub fn decode_payment_response(header: &str) -> Result<SettlementRecord> {
         .map_err(|e| ReconcileError::Decode(format!("invalid base64: {e}")))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|e| ReconcileError::Decode(format!("decoded bytes are not UTF-8: {e}")))?;
-    let value: Value = serde_json::from_str(text)
+    // The decoded payload is parsed by the same duplicate-rejecting parser as
+    // a ledger file, so an envelope cannot smuggle in an ambiguous record.
+    let value: CheckedValue = serde_json::from_str(text)
         .map_err(|e| ReconcileError::Decode(format!("decoded payload is not JSON: {e}")))?;
-    decode_record_value(&ValueObject(value))
+    decode_record_value(value)
 }
 
 #[cfg(test)]
@@ -206,6 +305,49 @@ mod tests {
     #[test]
     fn rejects_invalid_base64_header() {
         assert!(decode_payment_response("!!!not base64!!!").is_err());
+    }
+
+    #[test]
+    fn rejects_a_duplicated_record_field_instead_of_last_one_wins() {
+        // serde_json resolves a repeated object key last-one-wins, which
+        // silently rewrites the operator's record: the second `amount`
+        // replaces the first, and a second `success` can turn a failed
+        // settlement into a successful one. Same rule as a policy document —
+        // an ambiguous input is a load error, not a value to guess at.
+        let dup_amount = r#"[{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100","amount":"999"}]"#;
+        let err = parse_records(dup_amount).unwrap_err().to_string();
+        assert!(err.contains("duplicate key \"amount\""), "{err}");
+
+        let dup_success = r#"[{"success":false,"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}]"#;
+        let err = parse_records(dup_success).unwrap_err().to_string();
+        assert!(err.contains("duplicate key \"success\""), "{err}");
+
+        // A pretty-printed object must be diagnosed as the duplicate it is,
+        // not fall through to JSON Lines and fail on line 1 with "EOF".
+        let pretty = "{\n  \"success\": true,\n  \"transaction\": \"0x1\",\n  \"network\": \"eip155:2424\",\n  \"success\": false\n}";
+        let err = parse_records(pretty).unwrap_err().to_string();
+        assert!(err.contains("duplicate key \"success\""), "{err}");
+    }
+
+    #[test]
+    fn checked_value_visitor_names_what_it_expects() {
+        use serde::de::{Error as _, Unexpected};
+        let err = serde_json::Error::invalid_type(Unexpected::Other("EOF"), &CheckedValueVisitor);
+        assert!(err.to_string().contains("expected a JSON value"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_duplicated_key_in_json_lines_and_decoded_headers() {
+        let jsonl = "{\"success\":true,\"transaction\":\"0x1\",\"network\":\"eip155:2424\",\"amount\":\"1\"}\n{\"success\":true,\"transaction\":\"0x2\",\"network\":\"eip155:2424\",\"amount\":\"1\",\"amount\":\"2\"}";
+        let err = parse_records(jsonl).unwrap_err().to_string();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(err.contains("duplicate key \"amount\""), "{err}");
+
+        // The envelope payload is JSON too, and took a different parser path.
+        let inner = r#"{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"1","amount":"2"}"#;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(inner);
+        let err = decode_payment_response(&encoded).unwrap_err().to_string();
+        assert!(err.contains("duplicate key \"amount\""), "{err}");
     }
 
     #[test]
