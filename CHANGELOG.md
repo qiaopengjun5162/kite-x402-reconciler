@@ -152,6 +152,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The local web UI rounded any atomic amount above `2^53 - 1`.** `Summary`
+  serializes `u128` totals as JSON numbers; a browser parses every JSON
+  number as an IEEE-754 double, so an exact wire value of
+  `18446744073709551616` was displayed as `18446744073709552000` while the CLI
+  printed the exact integer. `/api/report` now also carries an `amounts` view
+  with exact decimal strings derived from the same `Summary` (`total`,
+  `by_network`, `by_payer`, `by_day`), and the embedded page displays those.
+  The public `Summary` JSON schema is unchanged.
+
 - **The local web UI printed the literal word `null` for a missing amount in
   an amount mismatch.** `AmountMismatch` serializes absent amounts as JSON
   `null`, while the table cell only replaced `undefined` with `—`; CLI text

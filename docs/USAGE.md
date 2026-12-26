@@ -134,8 +134,11 @@ the full HTML report. The two-ledger tab does the same for `reconcile`.
 The server binds loopback only and has **no authentication** — do not expose it
 to a LAN or a public interface. It makes no outbound requests, and the page has
 no external CSS/JS/fonts. Every analysis is performed by the same library
-functions the CLI calls; the browser is only a shell. A normal build (no
-`--features web`) remains a six-dependency, single-binary CLI.
+functions the CLI calls; the browser is only a shell. Because a browser parses
+every JSON number as a double, `/api/report` also includes an `amounts` object
+of exact decimal strings (`total`, `by_network`, `by_payer`, `by_day`) for the
+page to display; `summary` still carries the raw `u128` totals unchanged. A
+normal build (no `--features web`) remains a six-dependency, single-binary CLI.
 
 ## Feeding real x402 data
 

@@ -145,7 +145,9 @@ function renderReport(data) {
   card(cards, '记录数', s.total.count);
   card(cards, '成功', s.total.succeeded, 'ok');
   card(cards, '失败', s.total.failed, s.total.failed ? 'warn' : '');
-  card(cards, '总额(原子单位)', s.total.amount_atomic);
+  // JSON numbers above 2^53-1 lose precision in JS; the endpoint sends the
+  // exact decimal strings derived from the same Totals.
+  card(cards, '总额(原子单位)', data.amounts.total);
   card(cards, '错误', v.errors, v.errors ? 'err' : '');
   card(cards, '警告', v.warnings, v.warnings ? 'warn' : '');
   $('result').appendChild(cards);
@@ -160,14 +162,14 @@ function renderReport(data) {
     $('result').appendChild(el('p', 'note',
       '注意：有 ' + s.total.amount_unavailable + ' 笔成功记录缺少或无法解析金额，未计入总额，总额不完整。'));
   }
-  const groupRows = (groups) => Object.keys(groups).map((k) => {
+  const groupRows = (groups, amounts) => Object.keys(groups).map((k) => {
     const t = groups[k];
-    return [k, t.count, t.succeeded, t.failed, t.amount_atomic, t.amount_unavailable, t.amount_overflows];
+    return [k, t.count, t.succeeded, t.failed, amounts[k], t.amount_unavailable, t.amount_overflows];
   });
   const headers = ['键', '笔数', '成功', '失败', '金额(原子)', '无金额', '溢出'];
-  table(section('按网络'), headers, groupRows(s.by_network));
-  table(section('按付款方'), headers, groupRows(s.by_payer));
-  table(section('按日期(UTC)'), headers, groupRows(s.by_day));
+  table(section('按网络'), headers, groupRows(s.by_network, data.amounts.by_network));
+  table(section('按付款方'), headers, groupRows(s.by_payer, data.amounts.by_payer));
+  table(section('按日期(UTC)'), headers, groupRows(s.by_day, data.amounts.by_day));
   const issues = section('校验发现');
   if (!v.issues.length) {
     issues.appendChild(el('p', 'empty', '干净——没有发现问题。'));

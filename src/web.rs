@@ -13,6 +13,8 @@
 //!   CSS/JS/fonts, so it works offline. The browser renders every dynamic
 //!   value with `textContent`; the HTML endpoints reuse `report`'s escaping.
 
+use std::collections::BTreeMap;
+
 use axum::body::Bytes;
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -79,6 +81,44 @@ async fn sample() -> Json<Vec<crate::model::SettlementRecord>> {
 struct ReportPayload {
     summary: crate::reconcile::Summary,
     validation: crate::validate::ValidationReport,
+    /// Exact decimal strings for the amounts the embedded page displays.
+    amounts: AmountView,
+}
+
+/// Exact decimal strings derived from the same [`crate::reconcile::Summary`].
+///
+/// `Totals::amount_atomic` is a `u128` serialized as a JSON number, and every
+/// browser parses JSON numbers as IEEE-754 doubles. Above `2^53 - 1` that
+/// rounds silently: `18446744073709551616` arrived in the page as
+/// `18446744073709552000`, while the CLI printed the exact amount. Displaying
+/// these strings keeps both front ends honest to the last atomic unit, without
+/// changing the public `Summary` JSON schema.
+#[derive(Serialize)]
+struct AmountView {
+    total: String,
+    by_network: BTreeMap<String, String>,
+    by_payer: BTreeMap<String, String>,
+    by_day: BTreeMap<String, String>,
+}
+
+fn exact_group_amounts(
+    groups: &BTreeMap<String, crate::reconcile::Totals>,
+) -> BTreeMap<String, String> {
+    groups
+        .iter()
+        .map(|(key, totals)| (key.clone(), totals.amount_atomic.to_string()))
+        .collect()
+}
+
+impl AmountView {
+    fn from_summary(summary: &crate::reconcile::Summary) -> Self {
+        Self {
+            total: summary.total.amount_atomic.to_string(),
+            by_network: exact_group_amounts(&summary.by_network),
+            by_payer: exact_group_amounts(&summary.by_payer),
+            by_day: exact_group_amounts(&summary.by_day),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,9 +152,12 @@ fn text_of(body: &Bytes) -> Result<String, BadRequest> {
 fn build_report(text: &str) -> Result<ReportPayload, BadRequest> {
     let records = parse_records(text)
         .map_err(|err| BadRequest(format!("failed to parse ledger: {err:#}")))?;
+    let summary = summarize(&records);
+    let amounts = AmountView::from_summary(&summary);
     Ok(ReportPayload {
-        summary: summarize(&records),
+        summary,
         validation: validate_all(&records),
+        amounts,
     })
 }
 
@@ -312,6 +355,7 @@ mod tests {
         for (root, body, object) in [
             ("s", report_view, &payload["summary"]),
             ("v", report_view, &payload["validation"]),
+            ("data", report_view, &payload),
             ("d", diff_view, &diff),
         ] {
             let references = page_references(body, root);
@@ -406,6 +450,82 @@ mod tests {
         assert!(
             body.contains("\"amount_atomic\":18446744073709551616"),
             "the exact u128 amount must survive serialization: {body}"
+        );
+    }
+
+    #[test]
+    fn the_page_displays_exact_amounts_beyond_js_safe_integer() {
+        // `Totals::amount_atomic` is a u128 serialized as a JSON number. A
+        // browser parses JSON numbers as IEEE-754 doubles, so an amount above
+        // 2^53-1 is rounded before `renderReport` sees it: the exact wire
+        // value 18446744073709551616 was displayed as 18446744073709552000,
+        // while the CLI printed the exact integer. The page must display exact
+        // decimal strings derived from the same Totals.
+        let ledger = Bytes::from_static(
+            br#"[
+                {"success":true,"transaction":"0x1","network":"eip155:1","amount":"18446744073709551616","payer":"0xaaa","timestamp":"2026-12-01T00:00:00Z"},
+                {"success":true,"transaction":"0x2","network":"eip155:2424","amount":"18446744073709551617","payer":"0xbbb","timestamp":"2026-12-02T00:00:00Z"}
+            ]"#,
+        );
+        let payload = runtime()
+            .block_on(report_json(ledger))
+            .expect("a u128 amount must not fail the report endpoint")
+            .0;
+        // `serde_json::Value` cannot even hold a u128 number, so inspect the
+        // serialized wire form — exactly what the browser receives.
+        let body = serde_json::to_string(&payload).expect("serializes");
+        assert!(
+            body.contains("\"amount_atomic\":36893488147419103233"),
+            "the exact u128 total must stay on the wire: {body}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+        assert_eq!(value["amounts"]["total"], "36893488147419103233");
+        for field in ["by_network", "by_payer", "by_day"] {
+            assert_eq!(
+                value["amounts"][field].as_object().expect("a map").len(),
+                2,
+                "{field} must carry both groups"
+            );
+        }
+        assert_eq!(
+            value["amounts"]["by_network"]["eip155:1"],
+            "18446744073709551616"
+        );
+        assert_eq!(
+            value["amounts"]["by_network"]["eip155:2424"],
+            "18446744073709551617"
+        );
+        assert_eq!(
+            value["amounts"]["by_payer"]["0xaaa"],
+            "18446744073709551616"
+        );
+        assert_eq!(
+            value["amounts"]["by_payer"]["0xbbb"],
+            "18446744073709551617"
+        );
+        assert_eq!(
+            value["amounts"]["by_day"]["2026-12-01"],
+            "18446744073709551616"
+        );
+        assert_eq!(
+            value["amounts"]["by_day"]["2026-12-02"],
+            "18446744073709551617"
+        );
+
+        let page = page_function("renderReport");
+        assert!(
+            page.contains("data.amounts.total"),
+            "the total card must show the exact string: {page}"
+        );
+        assert!(
+            page.contains("data.amounts.by_network")
+                && page.contains("data.amounts.by_payer")
+                && page.contains("data.amounts.by_day"),
+            "every group table must show exact strings: {page}"
+        );
+        assert!(
+            !page.contains("s.total.amount_atomic") && !page.contains("t.amount_atomic"),
+            "the page must not display a JSON number that JS rounds: {page}"
         );
     }
 
