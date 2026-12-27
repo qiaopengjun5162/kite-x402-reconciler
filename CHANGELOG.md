@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A UTF-8 BOM in a web `/api/reconcile` request body returned HTTP 400.**
+  Ledger files, JSON Lines and decoded `PAYMENT-RESPONSE` payloads already
+  stripped U+FEFF, and `/api/report` inherits that through `parse_records`, but
+  the outer `ReconcileRequest` object was parsed directly with `serde_json`.
+  Both `/api/reconcile` and `/api/reconcile/html` now strip the leading BOM
+  with the same `strip_bom` helper, so a curl or PowerShell client sending a
+  BOM-prefixed body gets the same answer as the browser.
+
 - **A UTF-8 BOM in a decoded `PAYMENT-RESPONSE` payload was rejected.**
   `parse_records` and `Policy::parse` already stripped the leading U+FEFF that
   Windows/Excel and PowerShell exports prepend, but `decode_payment_response`

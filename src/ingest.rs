@@ -35,9 +35,10 @@ pub fn read_records(path: Option<&Path>) -> Result<Vec<SettlementRecord>> {
 /// Remove a leading UTF-8 BOM, which `str::trim()` leaves in place.
 ///
 /// U+FEFF is not Unicode `White_Space`, so `serde_json` rejects it at column 1.
-/// Shared by ledger text (files and JSON Lines) and decoded `PAYMENT-RESPONSE`
-/// payloads so Windows/Excel and PowerShell exports ingest like any other file.
-fn strip_bom(text: &str) -> &str {
+/// Shared by ledger text (files and JSON Lines), decoded `PAYMENT-RESPONSE`
+/// payloads, and web request bodies so Windows/Excel and PowerShell exports
+/// ingest like any other input.
+pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{FEFF}').unwrap_or(text)
 }
 

@@ -162,7 +162,9 @@ fn build_report(text: &str) -> Result<ReportPayload, BadRequest> {
 }
 
 fn build_diff(text: &str) -> Result<LedgerDiff, BadRequest> {
-    let request: ReconcileRequest = serde_json::from_str(text)
+    // The outer request is JSON too, so strip a leading BOM with the same
+    // helper ledger and payment-response ingestion use.
+    let request: ReconcileRequest = serde_json::from_str(crate::ingest::strip_bom(text))
         .map_err(|err| BadRequest(format!("invalid reconcile request: {err}")))?;
     let local = parse_records(&request.local)
         .map_err(|err| BadRequest(format!("failed to parse local ledger: {err:#}")))?;
@@ -555,6 +557,36 @@ mod tests {
             .expect("matching ledgers");
         assert_eq!(diff.0.errors(), 0);
         assert_eq!(diff.0.matched, 3);
+    }
+
+    #[test]
+    fn every_post_endpoint_accepts_a_body_with_a_utf8_bom() {
+        // A curl/PowerShell client can prepend U+FEFF to the request body.
+        // `parse_records` already strips it for ledger text, but the outer
+        // reconcile request is a separate JSON object; all four POST endpoints
+        // must agree on BOM handling or the same payload succeeds on one route
+        // and returns 400 on another.
+        let rt = runtime();
+        let ledger = json!(sample_records()).to_string();
+        let bodies = [
+            ("/api/report", ledger.clone()),
+            ("/api/report/html", ledger.clone()),
+            (
+                "/api/reconcile",
+                json!({ "local": ledger, "facilitator": ledger }).to_string(),
+            ),
+            (
+                "/api/reconcile/html",
+                json!({ "local": ledger, "facilitator": ledger }).to_string(),
+            ),
+        ];
+        for (uri, body) in bodies {
+            let (plain_status, plain_body) = request(&rt, post(uri, body.clone()));
+            assert_eq!(plain_status, axum::http::StatusCode::OK, "{uri}");
+            let (bom_status, bom_body) = request(&rt, post(uri, format!("\u{FEFF}{body}")));
+            assert_eq!(bom_status, plain_status, "{uri} status");
+            assert_eq!(bom_body, plain_body, "{uri} response");
+        }
     }
 
     #[test]
