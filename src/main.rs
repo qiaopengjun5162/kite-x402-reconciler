@@ -309,7 +309,13 @@ fn emit(text: &str) -> std::result::Result<(), Failure> {
 /// parameter lets the classification itself be tested without depending on
 /// platform-specific ways of producing a non-BrokenPipe stdout error.
 fn write_output(writer: &mut impl std::io::Write, text: &str) -> std::result::Result<(), Failure> {
-    match writer.write_all(text.as_bytes()) {
+    // `stdout` is line-buffered, and JSON output has no trailing newline: its
+    // bytes sit in the buffer until `flush`, whose error would otherwise be
+    // ignored when the lock drops, reporting exit 0 with no output on disk.
+    let result = writer
+        .write_all(text.as_bytes())
+        .and_then(|()| writer.flush());
+    match result {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(err) => Err(Failure::Runtime(err.into())),
@@ -332,6 +338,20 @@ mod tests {
         }
     }
 
+    /// Buffers writes like `Stdout`'s `LineWriter` does for JSON (which has no
+    /// trailing newline), and only reports the I/O failure on `flush`.
+    struct FlushFailingWriter;
+
+    impl std::io::Write for FlushFailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::Other))
+        }
+    }
+
     #[test]
     fn stdout_write_errors_are_classified_not_all_swallowed() {
         assert!(
@@ -344,6 +364,13 @@ mod tests {
                 Err(Failure::Runtime(_))
             ),
             "other I/O errors must still fail as runtime errors"
+        );
+        assert!(
+            matches!(
+                write_output(&mut FlushFailingWriter, "{\"ok\":true}"),
+                Err(Failure::Runtime(_))
+            ),
+            "a buffered write that fails on flush must not report exit 0 with no output"
         );
     }
 }

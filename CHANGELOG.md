@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A failed stdout flush was reported as exit `0` with no output.** `emit`
+  wrote to the line-buffered `StdoutLock` without flushing; JSON renderings
+  have no trailing newline, so their bytes stayed in the buffer until the lock
+  dropped, where the I/O error was silently ignored. `write_output` now flushes
+  and classifies flush errors under the same `0/1/2/3` contract as write
+  errors, while a closed pipe (`BrokenPipe`) remains a clean exit.
+
 - **A UTF-8 BOM on the `PAYMENT-RESPONSE` header text itself was rejected.**
   `decode_payment_response` stripped a BOM from the decoded JSON payload, but
   base64 decoding ran first on the raw header string, so a header exported via
