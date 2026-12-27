@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -33,6 +34,14 @@ use crate::validate::validate_all;
 /// disk and nothing to fetch from the network at runtime.
 const INDEX_HTML: &str = include_str!("web/index.html");
 
+/// Maximum accepted POST body (64 MiB).
+///
+/// axum's default is 2 MiB for `Bytes`, which rejected real ledger exports
+/// that the CLI ingests without complaint. This listener binds loopback only,
+/// so a generous finite cap keeps the two front ends in agreement without
+/// making the process an unbounded memory sink.
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 /// The axum router. Public so integration tests can drive it in-process with
 /// `tower::ServiceExt::oneshot` without binding a socket.
 pub fn router() -> Router {
@@ -43,6 +52,7 @@ pub fn router() -> Router {
         .route("/api/report/html", post(report_html))
         .route("/api/reconcile", post(reconcile_json))
         .route("/api/reconcile/html", post(reconcile_html))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
 /// Start the local-only server.
@@ -587,6 +597,32 @@ mod tests {
             assert_eq!(bom_status, plain_status, "{uri} status");
             assert_eq!(bom_body, plain_body, "{uri} response");
         }
+    }
+
+    #[test]
+    fn a_ledger_beyond_axums_default_2mb_limit_is_accepted() {
+        // axum's `Bytes` extractor rejects bodies above 2 MiB by default.
+        // The CLI has no such ceiling, so a real export that works on the
+        // command line would fail in the browser with a bare 413 from the
+        // framework before any handler ran. Keep a generous, explicit limit so
+        // both front ends agree on realistic ledgers.
+        let rt = runtime();
+        let padding = "x".repeat(2 * 1024 * 1024 + 1024);
+        let ledger = format!(
+            "[{{\"success\":true,\"transaction\":\"0x1\",\"network\":\"eip155:1\",\"amount\":\"100\",\"resource\":\"{padding}\"}}]"
+        );
+        assert!(ledger.len() > 2 * 1024 * 1024);
+
+        let (status, body) = request(&rt, post("/api/report", ledger));
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "a 2+ MiB ledger must parse"
+        );
+        assert!(
+            body.contains("\"amount_atomic\":100"),
+            "report body: {body}"
+        );
     }
 
     #[test]

@@ -152,6 +152,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Ledgers over 2 MiB failed in the local web UI with HTTP 413.** axum's
+  `Bytes` extractor defaults to a 2 MiB body limit, so an export that the CLI
+  ingested normally was rejected by the framework before any handler ran.
+  The loopback-only router now sets an explicit 64 MiB `DefaultBodyLimit`,
+  keeping a finite cap while letting both front ends analyse the same ledger.
+
 - **A UTF-8 BOM in a web `/api/reconcile` request body returned HTTP 400.**
   Ledger files, JSON Lines and decoded `PAYMENT-RESPONSE` payloads already
   stripped U+FEFF, and `/api/report` inherits that through `parse_records`, but
