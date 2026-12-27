@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A UTF-8 BOM in a decoded `PAYMENT-RESPONSE` payload was rejected.**
+  `parse_records` and `Policy::parse` already stripped the leading U+FEFF that
+  Windows/Excel and PowerShell exports prepend, but `decode_payment_response`
+  parsed the base64-decoded JSON directly, so `decode` and `paymentResponse`
+  envelopes failed at column 1 while the same record ingested fine as a ledger
+  file. Ledger text and decoded header payloads now share one `strip_bom`
+  helper.
+
 - **The local web UI rounded any atomic amount above `2^53 - 1`.** `Summary`
   serializes `u128` totals as JSON numbers; a browser parses every JSON
   number as an IEEE-754 double, so an exact wire value of

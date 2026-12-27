@@ -169,6 +169,29 @@ fn cli_decode_header() {
 }
 
 #[test]
+fn cli_decode_header_with_a_utf8_bom() {
+    use base64::Engine;
+    let inner = "\u{FEFF}{\"success\":true,\"transaction\":\"0x1\",\"network\":\"eip155:2424\",\"amount\":\"7\"}";
+    let header = base64::engine::general_purpose::STANDARD.encode(inner);
+    let output = run(&["decode", &header], None);
+    assert!(
+        output.status.success(),
+        "a BOM in the decoded header must not fail: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout_text(&output).contains("\"amount\": \"7\""));
+
+    // The same base64 inside a ledger envelope hits the same path.
+    let envelope = format!(r#"{{"paymentResponse":"{header}"}}"#);
+    let output = run(&["validate", "--input", "-"], Some(&envelope));
+    assert!(
+        output.status.success(),
+        "an enveloped header with a BOM must validate cleanly: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn cli_ingest_csv_pipeline() {
     let output = run(&["sample"], None);
     let ledger = stdout_text(&output);

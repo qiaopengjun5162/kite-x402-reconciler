@@ -32,13 +32,19 @@ pub fn read_records(path: Option<&Path>) -> Result<Vec<SettlementRecord>> {
     parse_records(&text)
 }
 
+/// Remove a leading UTF-8 BOM, which `str::trim()` leaves in place.
+///
+/// U+FEFF is not Unicode `White_Space`, so `serde_json` rejects it at column 1.
+/// Shared by ledger text (files and JSON Lines) and decoded `PAYMENT-RESPONSE`
+/// payloads so Windows/Excel and PowerShell exports ingest like any other file.
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{FEFF}').unwrap_or(text)
+}
+
 /// Parse settlement records from raw text. See [`read_records`] for the
 /// accepted encodings.
 pub fn parse_records(text: &str) -> Result<Vec<SettlementRecord>> {
-    // U+FEFF (BOM) is not Unicode White_Space, so trim() leaves it in place
-    // and serde_json then rejects the first line at column 1. Strip it before
-    // anything else so Windows/Excel exports ingest like any other file.
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let text = strip_bom(text);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -211,7 +217,8 @@ pub fn decode_payment_response(header: &str) -> Result<SettlementRecord> {
         .map_err(|e| ReconcileError::Decode(format!("decoded bytes are not UTF-8: {e}")))?;
     // The decoded payload is parsed by the same duplicate-rejecting parser as
     // a ledger file, so an envelope cannot smuggle in an ambiguous record.
-    let value: CheckedValue = serde_json::from_str(text)
+    // Strip a BOM too: the header is an export boundary just like a file.
+    let value: CheckedValue = serde_json::from_str(strip_bom(text))
         .map_err(|e| ReconcileError::Decode(format!("decoded payload is not JSON: {e}")))?;
     decode_record_value(value)
 }
@@ -274,6 +281,19 @@ mod tests {
         let inner = sample_object();
         let encoded = base64::engine::general_purpose::STANDARD.encode(inner);
         let record = decode_payment_response(&encoded).unwrap();
+        assert!(record.success);
+        assert_eq!(record.amount_atomic(), Ok(Some(100)));
+    }
+
+    #[test]
+    fn decodes_a_payment_response_payload_with_a_utf8_bom() {
+        // `parse_records` strips U+FEFF from Windows/Excel exports, but a
+        // base64-encoded header reaches `decode_payment_response` directly. A
+        // BOM in that decoded JSON rejected the whole header at column 1 even
+        // though the identical record ingested fine as a ledger file.
+        let inner = format!("\u{FEFF}{}", sample_object());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(inner);
+        let record = decode_payment_response(&encoded).expect("a BOM must not hide a header");
         assert!(record.success);
         assert_eq!(record.amount_atomic(), Ok(Some(100)));
     }
