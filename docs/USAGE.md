@@ -165,9 +165,10 @@ A JSON object with a repeated key — two `amount` fields in one record — is a
 load error (exit `1`), not a last-one-wins guess. That applies to ledger files,
 JSON Lines lines and decoded header payloads alike, so a failed settlement
 cannot be silently flipped to `success: true` by a second `success` key. A
-leading UTF-8 BOM is stripped from ledger files, JSON Lines, `PAYMENT-RESPONSE`
-header text and its decoded payloads, and web POST request bodies alike, so
-Windows/Excel and PowerShell exports ingest like any other file.
+leading UTF-8 BOM is stripped from ledger files, every JSON Lines line,
+`PAYMENT-RESPONSE` header text and its decoded payloads, and web POST request
+bodies alike, so Windows/Excel and PowerShell exports ingest like any other
+file.
 
 ## Record fields
 

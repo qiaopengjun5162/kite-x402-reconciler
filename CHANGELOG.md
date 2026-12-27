@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A UTF-8 BOM on any JSONL line other than the first was rejected.**
+  `parse_records` stripped U+FEFF once from the whole file, so concatenating
+  Windows/PowerShell JSONL exports (each starting with a BOM) failed at
+  `line 2: invalid JSON` even though every line was a valid record. JSON Lines
+  now strip the BOM at each line's boundary, matching the file, header and web
+  request-body boundaries.
+
 - **A failed stdout flush was reported as exit `0` with no output.** `emit`
   wrote to the line-buffered `StdoutLock` without flushing; JSON renderings
   have no trailing newline, so their bytes stayed in the buffer until the lock

@@ -207,6 +207,25 @@ fn cli_decode_header_text_with_a_utf8_bom() {
 }
 
 #[test]
+fn cli_jsonl_with_a_utf8_bom_on_each_line() {
+    // A single BOM at byte 0 was already stripped, but concatenating two
+    // PowerShell exports leaves U+FEFF at the start of later lines too.
+    let jsonl = concat!(
+        "\u{FEFF}{\"success\":true,\"transaction\":\"0x1\",\"network\":\"eip155:2424\",\"amount\":\"1\"}\n",
+        "\u{FEFF}{\"success\":true,\"transaction\":\"0x2\",\"network\":\"eip155:2424\",\"amount\":\"2\"}\n",
+    );
+    let output = run(&["ingest", "--input", "-"], Some(jsonl));
+    assert!(
+        output.status.success(),
+        "every JSONL line may carry a BOM: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = stdout_text(&output);
+    assert!(text.contains("\"amount\": \"1\""), "{text}");
+    assert!(text.contains("\"amount\": \"2\""), "{text}");
+}
+
+#[test]
 fn cli_ingest_csv_pipeline() {
     let output = run(&["sample"], None);
     let ledger = stdout_text(&output);

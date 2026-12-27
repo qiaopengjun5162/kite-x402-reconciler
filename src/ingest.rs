@@ -81,10 +81,12 @@ pub fn parse_records(text: &str) -> Result<Vec<SettlementRecord>> {
         Err(_) => {}
     }
 
-    // Fall back to JSON Lines.
+    // Fall back to JSON Lines. Each line is its own export boundary, so a
+    // concatenation of Windows/PowerShell files may carry U+FEFF on every
+    // line, not just at byte 0 of the whole text.
     let mut out = Vec::new();
     for (index, line) in trimmed.lines().enumerate() {
-        let line = line.trim();
+        let line = strip_bom(line).trim();
         if line.is_empty() {
             continue;
         }
@@ -269,6 +271,23 @@ mod tests {
 
         let array_with_bom = format!("\u{FEFF}[{}]", sample_object());
         assert_eq!(parse_records(&array_with_bom).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn strips_utf8_bom_on_every_jsonl_line() {
+        // Concatenating Windows/PowerShell JSONL exports puts U+FEFF at the
+        // start of *each* line, not just byte 0 of the file. Stripping the BOM
+        // once from the whole text leaves every line after the first failing
+        // at column 1, even though USAGE.md promises JSON Lines ingest.
+        let jsonl = format!(
+            "\u{FEFF}{}\n\u{FEFF}{}\n\u{FEFF}  {}\n",
+            sample_object(),
+            sample_object(),
+            sample_object()
+        );
+        let records = parse_records(&jsonl).expect("a BOM on any JSONL line must not hide it");
+        assert_eq!(records.len(), 3);
+        assert!(records.iter().all(|r| r.network == "eip155:2424"));
     }
 
     #[test]
