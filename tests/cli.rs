@@ -963,3 +963,36 @@ fn cli_does_not_panic_when_stdout_closes_early() {
         "a closed pipe must exit cleanly, not panic or report a ledger failure"
     );
 }
+
+#[test]
+fn cli_text_outputs_do_not_let_a_payer_forge_a_summary_line() {
+    // An export can carry arbitrary text in `payer`. In text mode the forged
+    // line looked identical to the tool's own `Records:` header, so a reader
+    // grepping a report for the grand total could be shown the attacker's
+    // number instead of the reconciled one.
+    let forged = "Records: 999999 | succeeded: 999999 | failed: 0 | total atomic: 999999";
+    let body = format!(
+        "[{{\"success\":true,\"transaction\":\"0x1\",\"network\":\"eip155:2424\",\"amount\":\"100\",\"payer\":\"0xabc\\n{forged}\"}}]"
+    );
+    let ledger = TempLedger::new("text-injection", &body);
+    let out = run(
+        &["summary", "--input", ledger.path(), "--format", "text"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout_text(&out);
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("Records: 999999")),
+        "a payer must not forge a summary line:\n{text}"
+    );
+    assert!(
+        text.contains("0xabc\\nRecords: 999999"),
+        "the escaped payer must still show its original value:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with("Records: 1 |")),
+        "the real total must remain intact:\n{text}"
+    );
+}

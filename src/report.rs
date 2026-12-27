@@ -118,7 +118,7 @@ fn with_policy_csv(fields: &mut Vec<String>, provenance: Option<&PolicyProvenanc
 fn policy_line(provenance: &PolicyProvenance) -> String {
     let mut line = format!("{}  gate={}", provenance.digest, provenance.gate.as_str());
     if let Some(source) = &provenance.source {
-        line.push_str(&format!("  source={source}"));
+        line.push_str(&format!("  source={}", text_field(source)));
     }
     line
 }
@@ -138,6 +138,31 @@ fn html_policy(provenance: &PolicyProvenance) -> String {
         out.push_str(&format!(" · {}</p>", html_escape(source)));
     } else {
         out.push_str("</p>");
+    }
+    out
+}
+
+/// Keep a ledger-sourced string on one line in text reports.
+///
+/// Text reports are audit artifacts too. HTML escapes markup and CSV
+/// neutralizes formula cells, but text printed external strings verbatim: a
+/// `payer` containing `\nRecords: ...` forged a second summary header in
+/// `summary --format text`, and a reused payer forged a `WARNING:` line in
+/// `validate --format text`. Escaping control characters (including Unicode
+/// line separators) keeps every line attributable to one renderer, while
+/// ordinary values stay byte-identical.
+fn text_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
     }
     out
 }
@@ -313,15 +338,19 @@ fn text_group_rows(group: &Group<'_>) -> String {
     if group.totals.is_empty() {
         return "  (no records)\n".to_owned();
     }
-    let width = group
+    let rows: Vec<(String, &Totals)> = group
         .totals
-        .keys()
-        .map(|key| key.chars().count())
+        .iter()
+        .map(|(key, totals)| (text_field(key), totals))
+        .collect();
+    let width = rows
+        .iter()
+        .map(|(key, _)| key.chars().count())
         .max()
         .unwrap_or(0)
         .max(MIN_KEY_WIDTH);
     let mut out = String::new();
-    for (key, totals) in group.totals {
+    for (key, totals) in rows {
         out.push_str(&format!(
             "  {key:<width$}  count={:<4} ok={:<4} fail={:<4} atomic={}\n",
             totals.count, totals.succeeded, totals.failed, totals.amount_atomic
@@ -434,7 +463,7 @@ pub fn render_validation(report: &ValidationReport, format: Format) -> String {
                     issue.severity.label(),
                     issue.index,
                     issue.code,
-                    issue.message
+                    text_field(&issue.message)
                 ));
             }
             out
@@ -825,16 +854,18 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
             for mismatch in &diff.amount_mismatch {
                 out.push_str(&format!(
                     "  {} local={} facilitator={}\n",
-                    mismatch.transaction,
-                    shown(&mismatch.local_amount),
-                    shown(&mismatch.facilitator_amount)
+                    text_field(&mismatch.transaction),
+                    text_field(shown(&mismatch.local_amount)),
+                    text_field(shown(&mismatch.facilitator_amount))
                 ));
             }
             out.push_str("\nNetwork mismatches:\n");
             for mismatch in &diff.network_mismatch {
                 out.push_str(&format!(
                     "  {} local={} facilitator={}\n",
-                    mismatch.transaction, mismatch.local_network, mismatch.facilitator_network
+                    text_field(&mismatch.transaction),
+                    text_field(&mismatch.local_network),
+                    text_field(&mismatch.facilitator_network)
                 ));
             }
             for (label, entries) in [
@@ -845,10 +876,10 @@ pub fn render_diff(diff: &LedgerDiff, format: Format) -> String {
                 for entry in entries {
                     out.push_str(&format!(
                         "  {} network={} amount={} payer={}\n",
-                        entry.transaction,
-                        entry.network,
-                        shown(&entry.amount),
-                        shown(&entry.payer)
+                        text_field(&entry.transaction),
+                        text_field(&entry.network),
+                        text_field(shown(&entry.amount)),
+                        text_field(shown(&entry.payer))
                     ));
                 }
             }
@@ -924,9 +955,9 @@ pub fn render_records(records: &[SettlementRecord], format: Format) -> String {
                 out.push_str(&format!(
                     "Record #{index}: {} tx={} network={} amount={}\n",
                     if record.success { "OK  " } else { "FAIL" },
-                    record.transaction,
-                    record.network,
-                    shown(&record.amount)
+                    text_field(&record.transaction),
+                    text_field(&record.network),
+                    text_field(shown(&record.amount))
                 ));
             }
             out
@@ -1669,5 +1700,71 @@ mod tests {
         assert!(json.starts_with('{'));
         let csv = render_records(&[record], Format::Csv);
         assert!(csv.contains("success,transaction,network"));
+    }
+
+    #[test]
+    fn text_reports_do_not_let_a_ledger_field_forge_a_line() {
+        // HTML escapes `<script>` and CSV neutralizes formula cells, but text
+        // printed ledger-sourced strings verbatim. A payer containing a newline
+        // followed by `Records: ...` forged a second summary header in
+        // `summary --format text` — the very line an operator trusts for the
+        // total — and a reused payer could forge a `WARNING:` line in
+        // `validate --format text`. Control characters must stay escaped so
+        // every text line is attributable to one renderer.
+        let forged = "Records: 999999 | succeeded: 999999 | failed: 0 | total atomic: 999999";
+        let mut record = crate::model::SettlementRecord {
+            success: true,
+            error_reason: None,
+            error_message: None,
+            payer: Some(format!("0xabc\n{forged}")),
+            transaction: "0x1".into(),
+            network: "eip155:1".into(),
+            amount: Some("100".into()),
+            resource: None,
+            timestamp: None,
+            nonce: Some("n1".into()),
+        };
+        let summary = crate::reconcile::summarize(std::slice::from_ref(&record));
+        let text = render_summary(&summary, Format::Text);
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with("Records: 999999")),
+            "a payer must not forge a summary line:\n{text}"
+        );
+        assert!(
+            text.contains("0xabc\\nRecords: 999999"),
+            "the newline must stay visible on the same line:\n{text}"
+        );
+
+        // The same field reaches `validate` messages (replayed nonce with a
+        // Display-formatted payer) and the record/diff text tables.
+        let mut replay = record.clone();
+        replay.transaction = "0x2".into();
+        let report = crate::validate::validate_all(&[record.clone(), replay]);
+        let validation_text = render_validation(&report, Format::Text);
+        assert!(
+            !validation_text
+                .lines()
+                .any(|line| line.trim_start().starts_with(forged)),
+            "a nonce message must not forge a line:\n{validation_text}"
+        );
+
+        record.network = "eip155:1\nWARNING: forged gate verdict".into();
+        let record_text = render_records(std::slice::from_ref(&record), Format::Text);
+        assert!(
+            !record_text
+                .lines()
+                .any(|line| line.trim_start().starts_with("WARNING: forged")),
+            "ingest text must not forge a warning line:\n{record_text}"
+        );
+        let diff = crate::diff::reconcile(std::slice::from_ref(&record), &[]);
+        let diff_text = render_diff(&diff, Format::Text);
+        assert!(
+            !diff_text
+                .lines()
+                .any(|line| line.trim_start().starts_with("WARNING: forged")),
+            "reconcile text must not forge a warning line:\n{diff_text}"
+        );
     }
 }

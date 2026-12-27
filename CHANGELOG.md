@@ -152,6 +152,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A ledger-supplied newline could forge a line in text reports.** HTML
+  escapes ledger fields and CSV neutralizes formula cells, but text renderings
+  printed external strings verbatim: a `payer` containing
+  `\nRecords: 999999 | ...` forged a second summary header in
+  `summary --format text`, and a reused payer could forge a `WARNING:` line in
+  `validate --format text`. One `text_field` helper now escapes control
+  characters (including Unicode line separators) across the text summary,
+  validation, record and reconciliation views, keeping every line attributable
+  to its renderer while leaving ordinary values unchanged.
+
 - **A UTF-8 BOM on any JSONL line other than the first was rejected.**
   `parse_records` stripped U+FEFF once from the whole file, so concatenating
   Windows/PowerShell JSONL exports (each starting with a BOM) failed at

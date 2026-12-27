@@ -48,7 +48,10 @@ escapes fields per RFC 4180 and additionally prefixes a leading `' to any cell
 that starts with `=`, `+`, `-` or `@` (ignoring leading whitespace): a payer or
 network supplied by a counterpart is data, not a spreadsheet formula to run
 when the export is opened. The original value remains in the cell after the
-guard. The `--fail-on` exit-code contract is unchanged: a dirty ledger still
+guard. Text views escape control characters (newlines, tabs and Unicode line
+separators) in ledger-sourced strings so an external `payer` or error message
+cannot forge a `Records:` or `WARNING:` line. The `--fail-on` exit-code contract
+is unchanged: a dirty ledger still
 exits `3`, and the HTML file is written before the gate is applied.
 
 ## Audit policy
