@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A UTF-8 BOM on the `PAYMENT-RESPONSE` header text itself was rejected.**
+  `decode_payment_response` stripped a BOM from the decoded JSON payload, but
+  base64 decoding ran first on the raw header string, so a header exported via
+  PowerShell `Out-File` or a Windows editor failed at offset 0 with an
+  invalid-base64 error before the payload was ever reached. `decode` and `paymentResponse`
+  envelopes now strip U+FEFF at the header-text boundary too, with the same
+  `strip_bom` helper as every other text input.
+
 - **Ledgers over 2 MiB failed in the local web UI with HTTP 413.** axum's
   `Bytes` extractor defaults to a 2 MiB body limit, so an export that the CLI
   ingested normally was rejected by the framework before any handler ran.

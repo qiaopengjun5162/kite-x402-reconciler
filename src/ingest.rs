@@ -34,10 +34,11 @@ pub fn read_records(path: Option<&Path>) -> Result<Vec<SettlementRecord>> {
 
 /// Remove a leading UTF-8 BOM, which `str::trim()` leaves in place.
 ///
-/// U+FEFF is not Unicode `White_Space`, so `serde_json` rejects it at column 1.
-/// Shared by ledger text (files and JSON Lines), decoded `PAYMENT-RESPONSE`
-/// payloads, and web request bodies so Windows/Excel and PowerShell exports
-/// ingest like any other input.
+/// U+FEFF is not Unicode `White_Space`, so `serde_json` rejects it at column 1
+/// and base64 rejects it at offset 0. Shared by ledger text (files and JSON
+/// Lines), `PAYMENT-RESPONSE` header text and its decoded payload, and web
+/// request bodies so Windows/Excel and PowerShell exports ingest like any
+/// other input.
 pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{FEFF}').unwrap_or(text)
 }
@@ -211,8 +212,12 @@ fn decode_record_value(value: CheckedValue) -> Result<SettlementRecord> {
 /// Decode a single `PAYMENT-RESPONSE` header value (base64 of JSON) into a
 /// settlement record.
 pub fn decode_payment_response(header: &str) -> Result<SettlementRecord> {
+    // A BOM on the header text itself (PowerShell `Out-File`, Windows editors)
+    // is not part of the base64 payload, so strip it before decoding as every
+    // other text boundary in this crate does.
+    let header = strip_bom(header.trim()).trim();
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(header.trim())
+        .decode(header)
         .map_err(|e| ReconcileError::Decode(format!("invalid base64: {e}")))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|e| ReconcileError::Decode(format!("decoded bytes are not UTF-8: {e}")))?;
@@ -297,6 +302,28 @@ mod tests {
         let record = decode_payment_response(&encoded).expect("a BOM must not hide a header");
         assert!(record.success);
         assert_eq!(record.amount_atomic(), Ok(Some(100)));
+    }
+
+    #[test]
+    fn decodes_a_payment_response_header_text_with_a_utf8_bom() {
+        // The header itself can be exported through PowerShell `Out-File` or a
+        // Windows editor, which prepends U+FEFF to the base64 text. Stripping a
+        // BOM from the *decoded JSON* does not help: base64 rejects the BOM
+        // byte before anything is decoded.
+        let inner = sample_object();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(inner);
+        for text in [
+            format!("\u{FEFF}{encoded}"),
+            format!("\u{FEFF}  {encoded}\n"),
+        ] {
+            let record = decode_payment_response(&text)
+                .expect("a BOM on the header text must not hide a valid header");
+            assert!(record.success);
+            assert_eq!(record.amount_atomic(), Ok(Some(100)));
+        }
+
+        // Only U+FEFF is ignored; arbitrary junk around the header still fails.
+        assert!(decode_payment_response(&format!("!{encoded}")).is_err());
     }
 
     #[test]
