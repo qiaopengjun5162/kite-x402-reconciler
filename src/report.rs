@@ -1766,5 +1766,14 @@ mod tests {
                 .any(|line| line.trim_start().starts_with("WARNING: forged")),
             "reconcile text must not forge a warning line:\n{diff_text}"
         );
+
+        // Other control characters and Unicode line separators must not slip
+        // through unescaped either; ordinary non-ASCII text stays intact.
+        record.network = "eip155:1\u{7}\u{85}\u{2028}\u{2029}中文".into();
+        let text = render_records(std::slice::from_ref(&record), Format::Text);
+        assert!(
+            text.contains("eip155:1\\u{7}\\u{85}\\u{2028}\\u{2029}中文"),
+            "{text}"
+        );
     }
 }
