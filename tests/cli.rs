@@ -1027,6 +1027,30 @@ fn cli_does_not_panic_when_stderr_closes_early() {
     );
 }
 
+#[cfg(all(unix, feature = "web"))]
+#[test]
+fn cli_serve_does_not_panic_when_stderr_closes_early() {
+    use std::thread;
+    use std::time::Duration;
+
+    let mut child = bin()
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    drop(child.stderr.take());
+    // Long enough for the server to start and attempt its startup diagnostic.
+    thread::sleep(Duration::from_millis(300));
+    let status = child.try_wait().expect("wait");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        status.is_none(),
+        "a closed diagnostic pipe must not panic the local web UI (status {status:?})"
+    );
+}
+
 #[test]
 fn cli_text_outputs_do_not_let_a_payer_forge_a_summary_line() {
     // An export can carry arbitrary text in `payer`. In text mode the forged

@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **The local web UI panicked with status `101` when its stderr pipe closed.**
+  `serve` was the last diagnostic path still using `eprintln!`: running with
+  stderr's reader already closed (a log wrapper that exits early, or
+  `serve 2>&1 | head -0`) killed the server with Rust's broken-pipe panic
+  instead of letting it start or fail with its declared status. The broken-pipe and flush classification now lives once
+  in the library (`errors::write_stream` / `emit_stderr`) and is shared by
+  stdout, every CLI diagnostic and the web shell's startup line.
+
 - **A newline in a policy file path could forge a line in `policy show` and `policy diff`.**
   Both text headers printed the path verbatim, so a path containing `\n` followed
   by `policy sha256:…` or `verdict   unchanged` produced a second, contradictory

@@ -8,6 +8,7 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kite_x402_reconciler::changeset::PolicyDiff;
 use kite_x402_reconciler::diff::reconcile as reconcile_ledgers;
+use kite_x402_reconciler::errors::{emit_stderr, write_stream};
 use kite_x402_reconciler::gate::FailOn;
 use kite_x402_reconciler::ingest::{decode_payment_response, read_records};
 use kite_x402_reconciler::policy::{self, Policy, PolicyCheck, PolicyProvenance};
@@ -309,31 +310,7 @@ fn emit(text: &str) -> std::result::Result<(), Failure> {
 /// parameter lets the classification itself be tested without depending on
 /// platform-specific ways of producing a non-BrokenPipe stdout error.
 fn write_output(writer: &mut impl std::io::Write, text: &str) -> std::result::Result<(), Failure> {
-    // `stdout` is line-buffered, and JSON output has no trailing newline: its
-    // bytes sit in the buffer until `flush`, whose error would otherwise be
-    // ignored when the lock drops, reporting exit 0 with no output on disk.
-    let result = writer
-        .write_all(text.as_bytes())
-        .and_then(|()| writer.flush());
-    match result {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Err(err) => Err(Failure::Runtime(err.into())),
-    }
-}
-
-/// Write a diagnostic to stderr under the same broken-pipe rule as stdout.
-///
-/// `2>&1 | head -1` closes stderr's read end while the CLI is still printing
-/// "report written to", "gate failed" or an error reason. `eprintln!` panics
-/// with status 101 on `BrokenPipe`, outside the `0/1/2/3` contract. Routing
-/// stderr through [`write_output`] keeps one classification for both streams:
-/// a closed pipe is never a failure, and if stderr itself has failed there is
-/// nowhere left to report it, so the verdict the caller chose still stands.
-fn emit_stderr(text: &str) {
-    let stderr = std::io::stderr();
-    let mut handle = stderr.lock();
-    let _ = write_output(&mut handle, text);
+    write_stream(writer, text).map_err(|err| Failure::Runtime(err.into()))
 }
 
 #[cfg(test)]

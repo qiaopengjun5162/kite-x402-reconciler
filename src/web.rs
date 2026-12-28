@@ -68,10 +68,10 @@ pub async fn serve(port: u16) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| anyhow::anyhow!("failed to bind {addr}: {err}"))?;
-    eprintln!(
+    crate::errors::emit_stderr(&format!(
         "kite-x402-reconciler web UI: http://{}  (Ctrl-C to stop)",
         listener.local_addr()?
-    );
+    ));
     axum::serve(listener, router())
         .await
         .map_err(|err| anyhow::anyhow!("web server failed: {err}"))

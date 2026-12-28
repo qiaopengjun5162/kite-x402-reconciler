@@ -38,6 +38,37 @@ impl From<std::io::Error> for ReconcileError {
 /// Convenience alias used across the crate.
 pub type Result<T> = std::result::Result<T, ReconcileError>;
 
+/// Write `text` and flush, treating a closed reader as a clean no-op.
+///
+/// Rust ignores SIGPIPE: writing to a pipe whose reader went away (`2>&1 |
+/// head -1`) returns `BrokenPipe`, and `println!` / `eprintln!` turn that into
+/// a panic with status `101` instead of the process's real verdict. Flushing
+/// matters too — `stdout` is line-buffered and JSON output has no trailing
+/// newline, so bytes can sit in the buffer until `flush`, whose failure would
+/// otherwise report success with no output on disk. Shared by both streams and
+/// by the web shell so there is one definition of a lost output pipe.
+pub fn write_stream(writer: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+    match writer
+        .write_all(text.as_bytes())
+        .and_then(|()| writer.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Write one diagnostic line to stderr, tolerating a closed pipe.
+///
+/// When stderr itself has failed there is nowhere left to report the error, so
+/// the caller's exit status stands — it must never become Rust's panic `101`.
+/// Used by the CLI and the local web UI alike.
+pub fn emit_stderr(text: &str) {
+    let stderr = std::io::stderr();
+    let mut handle = stderr.lock();
+    let _ = write_stream(&mut handle, text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
