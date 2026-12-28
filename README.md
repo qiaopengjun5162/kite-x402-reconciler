@@ -141,7 +141,10 @@ Matching details worth knowing before you trust the output:
   `skipped_failed`. A failed `SettleResponse` has no on-chain transaction, so
   pairing it against the other side's silence would report every failure as two
   discrepancies. This is the single most important rule: a naive diff of a
-  production ledger is mostly failures.
+  production ledger is mostly failures. `validate` follows the same rule: a
+  failed record is not required to carry a transaction hash, is not counted as
+  a duplicate settlement, and retrying its nonce after the failure is not a
+  replay.
 - A **successful** record with an empty transaction hash is different — it
   claims a settlement that cannot be identified. That is a warning
   (`skipped_unidentified`), not a silent skip, and it is the only thing
@@ -345,8 +348,10 @@ invisible to code review and travels with whoever happened to export it.
 - Some bookkeeping fields (`resource`, `timestamp`, `nonce`) are optional and
   are not part of the facilitator's `SettleResponse`. When absent, day
   grouping falls back to `(unknown)` and nonce replay detection is skipped.
-- `validate` flags a hash that isn't `0x` + 64 hex as a **warning**, not an
-  error, to stay compatible with test/mock facilitators that use short ids.
+- `validate` flags a successful settlement's hash that isn't `0x` + 64 hex as a
+  **warning**, not an error, to stay compatible with test/mock facilitators that
+  use short ids. A failed record's hash is not a settlement hash and is not
+  judged.
 
 ## Docs
 

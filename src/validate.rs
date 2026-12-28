@@ -280,21 +280,27 @@ pub fn validate_all(records: &[SettlementRecord]) -> ValidationReport {
             });
         }
 
-        // Transaction hash present and well-formed.
-        if record.transaction.trim().is_empty() {
-            report.push(Issue {
-                index,
-                code: "missing-transaction",
-                severity: Severity::Error,
-                message: "transaction hash is empty".into(),
-            });
-        } else if !looks_like_tx_hash(record.transaction.trim()) {
-            report.push(Issue {
-                index,
-                code: "invalid-transaction",
-                severity: Severity::Warning,
-                message: "transaction hash is not 0x + 64 hex digits".into(),
-            });
+        // Transaction hash present and well-formed. A failed settlement never
+        // reached the chain (the same fact `reconcile` acts on when it counts
+        // it in `skipped_failed`), so an empty or placeholder hash there is
+        // expected rather than a missing settlement. Only a successful record
+        // claims a settlement whose hash must be identifiable.
+        if record.success {
+            if record.transaction.trim().is_empty() {
+                report.push(Issue {
+                    index,
+                    code: "missing-transaction",
+                    severity: Severity::Error,
+                    message: "transaction hash is empty".into(),
+                });
+            } else if !looks_like_tx_hash(record.transaction.trim()) {
+                report.push(Issue {
+                    index,
+                    code: "invalid-transaction",
+                    severity: Severity::Warning,
+                    message: "transaction hash is not 0x + 64 hex digits".into(),
+                });
+            }
         }
 
         // Amount: when present, must parse as u128 and be positive on success.
@@ -354,8 +360,16 @@ fn append_duplicate_issues(records: &[SettlementRecord], report: &mut Validation
     // so that a hash written in a different case or with padding is still
     // recognized as the same settlement — otherwise this check misses exactly
     // the records that reconcile later pairs together.
+    //
+    // Only successful records count. A failure never settled a transaction, so
+    // two failed attempts sharing a placeholder hash are not a double
+    // settlement; this is the same reason `diff` skips failed records instead
+    // of pairing them.
     let mut first_tx: HashMap<String, usize> = HashMap::new();
     for (index, record) in records.iter().enumerate() {
+        if !record.success {
+            continue;
+        }
         let Some(key) = normalize_hash(&record.transaction) else {
             continue;
         };
@@ -378,8 +392,15 @@ fn append_duplicate_issues(records: &[SettlementRecord], report: &mut Validation
     // case-folded when it is hex). Comparing raw spellings misses replays that
     // only differ in padding or hex case, on exactly the security view meant to
     // catch them.
+    //
+    // A failed attempt did not consume the authorization, so retrying the same
+    // `(payer, nonce)` after a failure is normal operation; only two successful
+    // settlements with one nonce are a replay.
     let mut seen_nonces: HashSet<(String, String)> = HashSet::new();
     for (index, record) in records.iter().enumerate() {
+        if !record.success {
+            continue;
+        }
         let (Some(payer), Some(nonce)) = (&record.payer, &record.nonce) else {
             continue;
         };
@@ -560,6 +581,84 @@ mod tests {
                 .iter()
                 .any(|i| i.code == "invalid-transaction" || i.code == "invalid-payer"),
             "an uppercase 0X identifier of the right shape must pass"
+        );
+    }
+
+    #[test]
+    fn a_failed_settlement_is_not_required_to_carry_a_transaction_hash() {
+        // A failed SettleResponse has no on-chain transaction (README, "Two-ledger
+        // reconciliation"), which is why `reconcile` skips it as `skipped_failed`.
+        // Requiring a settlement hash from the same record made `validate --fail-on
+        // error` exit 3 on a ledger whose only content was an expected failure.
+        let mut failed = record("eip155:2424", "", None);
+        failed.success = false;
+        failed.error_reason = Some("insufficient_funds".into());
+        let report = validate_all(&[failed]);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == "missing-transaction"),
+            "a failed settlement has no settlement hash to be missing: {:?}",
+            report.issues
+        );
+        assert!(
+            report.is_ok(),
+            "an explained failure is not a data error: {:?}",
+            report.issues
+        );
+
+        // A placeholder hash on a failure is not a settlement hash either.
+        let mut placeholder = record("eip155:2424", "0x1", None);
+        placeholder.success = false;
+        placeholder.error_reason = Some("insufficient_funds".into());
+        let report = validate_all(&[placeholder]);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == "invalid-transaction"),
+            "a failed settlement's placeholder hash is not a settlement hash: {:?}",
+            report.issues
+        );
+        assert!(report.is_ok(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn failed_attempts_do_not_manufacture_duplicate_settlements_or_replays() {
+        // A failed settlement neither settled a transaction nor consumed its
+        // nonce. Two failures sharing a placeholder hash are not a double
+        // settlement, and retrying the same authorization after a failure is
+        // normal operation rather than a replay.
+        let payer = format!("0x{}", "c".repeat(40));
+        let mut failed = record("eip155:2424", "0x1", Some("100"));
+        failed.success = false;
+        failed.error_reason = Some("insufficient_funds".into());
+        failed.payer = Some(payer.clone());
+        failed.nonce = Some("n1".into());
+
+        let mut retry = record("eip155:2424", &format!("0x{}", "a".repeat(64)), Some("100"));
+        retry.payer = Some(payer);
+        retry.nonce = Some("n1".into());
+
+        let report = validate_all(&[failed.clone(), failed, retry]);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code == DUPLICATE_TRANSACTION),
+            "failed records never settled a transaction: {:?}",
+            report.issues
+        );
+        assert!(
+            !report.issues.iter().any(|i| i.code == DUPLICATE_NONCE),
+            "a retry after a failed settlement is not a replay: {:?}",
+            report.issues
+        );
+        assert!(
+            report.is_ok(),
+            "two failures plus one successful retry is a clean ledger: {:?}",
+            report.issues
         );
     }
 
@@ -891,6 +990,10 @@ mod tests {
         let mut success_with_reason = record("eip155:1", "0xabc", Some("0"));
         success_with_reason.error_reason = Some("leftover".into());
 
+        // A successful settlement claiming an empty hash is the missing-transaction
+        // case; a failed record no longer emits it.
+        let unidentified_success = record("eip155:1", "", None);
+
         let mut first = record("eip155:1", &tx, Some("1"));
         first.payer = Some(payer.clone());
         first.nonce = Some("n1".into());
@@ -898,12 +1001,17 @@ mod tests {
         replay.payer = Some(payer);
         replay.nonce = Some("n1".into());
 
-        let emitted: std::collections::BTreeMap<&str, Severity> =
-            validate_all(&[everything_wrong, success_with_reason, first, replay])
-                .issues
-                .iter()
-                .map(|issue| (issue.code, issue.severity))
-                .collect();
+        let emitted: std::collections::BTreeMap<&str, Severity> = validate_all(&[
+            everything_wrong,
+            success_with_reason,
+            unidentified_success,
+            first,
+            replay,
+        ])
+        .issues
+        .iter()
+        .map(|issue| (issue.code, issue.severity))
+        .collect();
 
         // `network-not-allowed` is the one code only a policy can emit.
         let expected: std::collections::BTreeMap<&str, Severity> = KNOWN_CODES

@@ -189,11 +189,16 @@ Replay detection compares `(payer, nonce)` after canonicalizing both: surroundin
 whitespace is not part of either value, a hex nonce (`0x` + hex digits) is
 case-insensitive like every other hex identifier, and an opaque nonce keeps its
 case. A blank nonce counts as absent, not as a nonce shared by every record.
+Only successful settlements are compared: a failed attempt did not settle, so
+retrying the same authorization after a failure is normal operation rather than
+a replay.
 
 A transaction hash follows the same rule: a hex spelling (`0x` + hex digits) is
 trimmed and case-insensitive for both duplicate detection and reconciliation,
 while an opaque or malformed spelling keeps its case, so `Pending` and
-`pending` are two unidentified records rather than one settlement.
+`pending` are two unidentified records rather than one settlement. A failed
+record is not a settlement: it is not required to carry a hash, its placeholder
+is not judged as one, and it does not count towards a duplicate transaction.
 
 ## Validation codes
 
@@ -202,11 +207,11 @@ while an opaque or malformed spelling keeps its case, so `Pending` and
 | `failure-without-reason` | error | `success=false` with no error info |
 | `invalid-network` | error | Not a CAIP-2 `namespace:reference` |
 | `invalid-amount` | error | Amount is not a non-negative integer |
-| `duplicate-transaction` | error | Same `transaction` appears twice; a hex hash is trimmed and case-insensitive, an opaque spelling keeps its case |
-| `duplicate-nonce` | error | Same `(payer, nonce)` appears twice; both sides are trimmed, and a hex nonce is case-insensitive |
-| `missing-transaction` | error | Empty transaction hash |
+| `duplicate-transaction` | error | Same `transaction` appears twice among successful settlements; a hex hash is trimmed and case-insensitive, an opaque spelling keeps its case |
+| `duplicate-nonce` | error | Same `(payer, nonce)` appears twice among successful settlements; both sides are trimmed, and a hex nonce is case-insensitive |
+| `missing-transaction` | error | A successful settlement has an empty transaction hash |
 | `success-with-reason` | warning | `success=true` but an error reason is set |
-| `invalid-transaction` | warning | Hash is not `0x` + 64 hex |
+| `invalid-transaction` | warning | A successful settlement's hash is not `0x` + 64 hex |
 | `zero-amount` | warning | Successful settlement with amount 0 |
 | `invalid-payer` | warning | Payer is not `0x` + 40 hex |
 | `invalid-timestamp` | warning | Timestamp is not RFC 3339 [^ts] |

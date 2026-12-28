@@ -152,6 +152,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A failed settlement was validated as if it had settled.** README already
+  records that a failed `SettleResponse` has no on-chain transaction — which is
+  why `reconcile` counts it in `skipped_failed` rather than reporting a
+  discrepancy — but `validate` still demanded a 64-hex transaction hash from
+  every record. A ledger whose only content was an explained failure therefore
+  reported `missing-transaction` as an **error** and made `validate --fail-on
+  error` exit `3`; a failure followed by a normal retry with the same
+  `(payer, nonce)` reported `duplicate-nonce`, and two failures sharing a
+  placeholder hash reported `duplicate-transaction`. The settlement hash checks
+  and the cross-record duplicate checks now apply only to successful records, as
+  their own messages ("a tx should settle once", "double-spend risk") describe.
+
 - **CLI diagnostics lost their trailing newline.** Moving the stderr writes off
   `eprintln!` onto the shared broken-pipe-safe writer dropped the line
   terminator: `error: …`, `gate failed: …`, `report written to …` and
