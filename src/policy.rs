@@ -494,7 +494,10 @@ pub(crate) fn sha256_tag(bytes: &[u8]) -> String {
 pub fn describe(policy: &Policy, source: Option<&Path>) -> String {
     let mut line = format!("policy {}", policy.digest());
     if let Some(source) = source {
-        line.push_str(&format!("  ({})", source.display()));
+        line.push_str(&format!(
+            "  ({})",
+            crate::report::text_field(&source.display().to_string())
+        ));
     }
     line.push('\n');
     line.push_str(&policy.canonical_json());
@@ -564,6 +567,35 @@ mod tests {
         let loaded = Policy::load(&path).expect("a BOM-prefixed policy file loads");
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded.digest(), parse(plain).digest());
+    }
+
+    #[test]
+    fn a_multiline_path_cannot_forge_a_policy_line() {
+        // `report`'s text views escape external strings so one ledger field
+        // cannot forge a `Records:` or `WARNING:` line. `policy show` printed
+        // the source path verbatim in its one-line header, so a path with a
+        // newline followed by `policy sha256:0000…` produced a second, forged
+        // policy identity line in the very same artifact.
+        let policy = parse(MINIMAL);
+        let forged = format!("/tmp/policy.json\npolicy sha256:{}", "0".repeat(64));
+        let text = describe(&policy, Some(Path::new(&forged)));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("policy "))
+                .count(),
+            1,
+            "exactly one policy header line may exist:\n{text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with(&format!("policy sha256:{}", "0".repeat(64)))),
+            "a path must not forge a policy identity line:\n{text}"
+        );
+        assert!(
+            text.contains("\\n"),
+            "the newline must be shown as an escape, not dropped:\n{text}"
+        );
     }
 
     #[test]

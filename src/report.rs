@@ -142,16 +142,19 @@ fn html_policy(provenance: &PolicyProvenance) -> String {
     out
 }
 
-/// Keep a ledger-sourced string on one line in text reports.
+/// Keep an external string on one line in text audit artifacts.
 ///
 /// Text reports are audit artifacts too. HTML escapes markup and CSV
 /// neutralizes formula cells, but text printed external strings verbatim: a
 /// `payer` containing `\nRecords: ...` forged a second summary header in
 /// `summary --format text`, and a reused payer forged a `WARNING:` line in
-/// `validate --format text`. Escaping control characters (including Unicode
-/// line separators) keeps every line attributable to one renderer, while
-/// ordinary values stay byte-identical.
-fn text_field(value: &str) -> String {
+/// `validate --format text`. A policy path with a newline forged a second
+/// `policy sha256:...` or `verdict   unchanged` line in `policy show` and
+/// `policy diff`. Escaping control characters (including Unicode line
+/// separators) keeps every line attributable to one renderer, while ordinary
+/// values stay byte-identical. Shared by every text artifact in the crate so
+/// there is one definition of "one line".
+pub(crate) fn text_field(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {

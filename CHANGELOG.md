@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A newline in a policy file path could forge a line in `policy show` and `policy diff`.**
+  Both text headers printed the path verbatim, so a path containing `\n` followed
+  by `policy sha256:…` or `verdict   unchanged` produced a second, contradictory
+  identity or verdict line next to the real one (and the real exit `3`). They now
+  use the same `text_field` escaping as the ledger reports, keeping every text
+  audit artifact's lines attributable to one renderer.
+
 - **A closed stderr pipe panicked with exit `101`, outside the `0/1/2/3` contract.**
   stdout already treated `BrokenPipe` as a clean exit, but the diagnostic
   messages on stderr (`report written to`, `gate failed`, `changeset loosens`,

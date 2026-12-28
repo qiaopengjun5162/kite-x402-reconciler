@@ -286,9 +286,9 @@ impl PolicyDiff {
             "changeset {}\nfrom      {}  ({})\nto        {}  ({})\nverdict   {}",
             self.changeset,
             self.from,
-            from.display(),
+            crate::report::text_field(&from.display().to_string()),
             self.to,
-            to.display(),
+            crate::report::text_field(&to.display().to_string()),
             self.verdict.as_str()
         );
         if !self.changes.is_empty() {
@@ -831,5 +831,34 @@ mod tests {
             assert_ne!(scope.effect, Verdict::Unchanged, "{before} -> {after}");
             assert!(!scope.added.is_empty() || !scope.removed.is_empty());
         }
+    }
+
+    #[test]
+    fn a_multiline_path_cannot_forge_a_verdict_line() {
+        // A policy diff is text a pipeline may grep for `verdict` while acting
+        // on the exit status. Printing the file paths verbatim let a path
+        // containing a newline inject `verdict   unchanged` ahead of the real
+        // `verdict   weakens` line, contradicting exit 3.
+        let before = parse(r#"{"version":1,"gate":{"fail_on":"warning"}}"#);
+        let after = parse(r#"{"version":1}"#);
+        let diff = PolicyDiff::between(&before, &after);
+        assert!(diff.weakens(), "the fixture must be a loosening");
+        let forged = "/tmp/old.json\nverdict   unchanged";
+        let text = diff.render_text(Path::new(forged), Path::new("/tmp/new.json"));
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("verdict "))
+                .count(),
+            1,
+            "exactly one verdict line may exist:\n{text}"
+        );
+        assert!(
+            text.contains("verdict   weakens"),
+            "the real verdict must survive:\n{text}"
+        );
+        assert!(
+            text.contains("\\n"),
+            "the injected newline must be visible as an escape:\n{text}"
+        );
     }
 }
