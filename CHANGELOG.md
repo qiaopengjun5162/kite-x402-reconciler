@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **CLI diagnostics lost their trailing newline.** Moving the stderr writes off
+  `eprintln!` onto the shared broken-pipe-safe writer dropped the line
+  terminator: `error: …`, `gate failed: …`, `report written to …` and
+  `changeset loosens …` ran straight into the next shell prompt or the
+  following line of a `2>&1` pipeline, and `serve`'s startup banner could not be
+  read by a line-oriented reader at all. `errors::emit_stderr` now terminates
+  every diagnostic line, restoring the `eprintln!` contract it replaced.
+
 - **The local web UI panicked with status `101` when its stderr pipe closed.**
   `serve` was the last diagnostic path still using `eprintln!`: running with
   stderr's reader already closed (a log wrapper that exits early, or

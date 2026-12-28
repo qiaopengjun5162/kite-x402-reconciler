@@ -979,6 +979,89 @@ fn run_with_closed_stderr(args: &[&str]) -> std::process::ExitStatus {
 }
 
 #[test]
+fn cli_diagnostics_are_newline_terminated_lines() {
+    // Every diagnostic used to go through `eprintln!`, which terminates the
+    // line. When the writes moved to the shared stderr writer, the terminator
+    // was lost: `error: ...` ran straight into the shell prompt and a pipeline
+    // merging `2>&1` glued the reason to the next command's output.
+    let clean = TempLedger::new(
+        "diag-clean",
+        r#"[{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}]"#,
+    );
+    let dirty = TempLedger::new(
+        "diag-dirty",
+        r#"[{"success":false,"transaction":"0x1","network":"eip155:2424"}]"#,
+    );
+    let out_path = TempLedger::new("diag-report", "");
+    let strict = TempLedger::new(
+        "diag-strict",
+        r#"{"version":1,"networks":[],"rules":{},"gate":{"fail_on":"warning"}}"#,
+    );
+    let lenient = TempLedger::new(
+        "diag-lenient",
+        r#"{"version":1,"networks":[],"rules":{},"gate":{"fail_on":"none"}}"#,
+    );
+
+    let cases: [(&[&str], Option<&str>, i32, &str); 4] = [
+        (
+            &["validate", "--policy", "/nonexistent/kite-x402-policy.json"],
+            Some("[]"),
+            1,
+            "error:",
+        ),
+        (
+            &["validate", "--input", dirty.path(), "--fail-on", "error"],
+            None,
+            3,
+            "gate failed:",
+        ),
+        (
+            &[
+                "report",
+                "--input",
+                clean.path(),
+                "--output",
+                out_path.path(),
+                "--format",
+                "text",
+            ],
+            None,
+            0,
+            "report written to",
+        ),
+        (
+            &["policy", "diff", strict.path(), lenient.path()],
+            None,
+            3,
+            "changeset loosens",
+        ),
+    ];
+
+    for (args, stdin, expected_code, prefix) in cases {
+        let output = run(args, stdin);
+        assert_eq!(
+            output.status.code(),
+            Some(expected_code),
+            "{args:?} must keep its exit code"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("utf-8 stderr");
+        assert!(
+            stderr.starts_with(prefix),
+            "{args:?} diagnostic changed shape: {stderr:?}"
+        );
+        assert!(
+            stderr.ends_with('\n'),
+            "{args:?} diagnostic must end with a newline: {stderr:?}"
+        );
+        assert_eq!(
+            stderr.lines().count(),
+            1,
+            "{args:?} diagnostic must stay one complete line: {stderr:?}"
+        );
+    }
+}
+
+#[test]
 fn cli_does_not_panic_when_stderr_closes_early() {
     let clean = TempLedger::new(
         "stderr-detached",
@@ -1024,6 +1107,45 @@ fn cli_does_not_panic_when_stderr_closes_early() {
         .code(),
         Some(1),
         "a closed diagnostic pipe must still report a runtime failure"
+    );
+}
+
+#[cfg(all(unix, feature = "web"))]
+#[test]
+fn cli_serve_startup_diagnostic_is_a_complete_line() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let mut child = bin()
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (sender, receiver) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut line = String::new();
+        // `read_line` only returns once the terminator arrives. Without one the
+        // banner is unreadable by any line-oriented log collector.
+        let _ = BufReader::new(stderr).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    let line = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("serve must print a newline-terminated startup line");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = reader.join();
+    assert!(
+        line.starts_with("kite-x402-reconciler web UI:"),
+        "unexpected startup line: {line:?}"
+    );
+    assert!(
+        line.ends_with('\n'),
+        "startup line must end with a newline: {line:?}"
     );
 }
 

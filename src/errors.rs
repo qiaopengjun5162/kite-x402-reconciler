@@ -60,13 +60,19 @@ pub fn write_stream(writer: &mut impl std::io::Write, text: &str) -> std::io::Re
 
 /// Write one diagnostic line to stderr, tolerating a closed pipe.
 ///
-/// When stderr itself has failed there is nowhere left to report the error, so
-/// the caller's exit status stands — it must never become Rust's panic `101`.
-/// Used by the CLI and the local web UI alike.
+/// The terminator is appended here, as `eprintln!` used to: a raw write left
+/// `error: ...` running into the shell prompt and glued it to whatever a
+/// pipeline writing `2>&1` printed next. When stderr itself has failed there
+/// is nowhere left to report the error, so the caller's exit status stands —
+/// it must never become Rust's panic `101`. Used by the CLI and the local web
+/// UI alike.
 pub fn emit_stderr(text: &str) {
     let stderr = std::io::stderr();
     let mut handle = stderr.lock();
-    let _ = write_stream(&mut handle, text);
+    let mut line = String::with_capacity(text.len() + 1);
+    line.push_str(text);
+    line.push('\n');
+    let _ = write_stream(&mut handle, &line);
 }
 
 #[cfg(test)]
