@@ -282,12 +282,12 @@ impl Failure {
     fn exit(self) -> ExitCode {
         match self {
             Self::Usage(message) => {
-                eprintln!("error: {message}");
+                emit_stderr(&format!("error: {message}"));
                 ExitCode::from(EXIT_USAGE)
             }
             // `{:#}` keeps the anyhow context chain readable on one line.
             Self::Runtime(err) => {
-                eprintln!("error: {err:#}");
+                emit_stderr(&format!("error: {err:#}"));
                 ExitCode::FAILURE
             }
         }
@@ -320,6 +320,20 @@ fn write_output(writer: &mut impl std::io::Write, text: &str) -> std::result::Re
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(err) => Err(Failure::Runtime(err.into())),
     }
+}
+
+/// Write a diagnostic to stderr under the same broken-pipe rule as stdout.
+///
+/// `2>&1 | head -1` closes stderr's read end while the CLI is still printing
+/// "report written to", "gate failed" or an error reason. `eprintln!` panics
+/// with status 101 on `BrokenPipe`, outside the `0/1/2/3` contract. Routing
+/// stderr through [`write_output`] keeps one classification for both streams:
+/// a closed pipe is never a failure, and if stderr itself has failed there is
+/// nowhere left to report it, so the verdict the caller chose still stands.
+fn emit_stderr(text: &str) {
+    let stderr = std::io::stderr();
+    let mut handle = stderr.lock();
+    let _ = write_output(&mut handle, text);
 }
 
 #[cfg(test)]
@@ -464,7 +478,7 @@ fn run() -> std::result::Result<ExitCode, Failure> {
             } else {
                 std::fs::write(&output, body)
                     .with_context(|| format!("failed to write {}", output.display()))?;
-                eprintln!("report written to {}", output.display());
+                emit_stderr(&format!("report written to {}", output.display()));
             }
             // Gate after the artifact exists: a dirty ledger must still leave
             // a report on disk for the operator to inspect.
@@ -605,12 +619,12 @@ fn run_policy(command: PolicyCommand) -> std::result::Result<ExitCode, Failure> 
                 // Say why the status is 3, in the terms a reviewer cares
                 // about: not "the command failed" but "something is now
                 // allowed through".
-                eprintln!(
+                emit_stderr(&format!(
                     "changeset loosens the audit ({} of {} change(s)); \
                      this needs a reviewer, not a re-run",
                     diff.changes.loosening(),
                     diff.changes.len()
-                );
+                ));
                 return Ok(ExitCode::from(EXIT_GATE_FAILED));
             }
             Ok(ExitCode::SUCCESS)
@@ -716,12 +730,12 @@ fn gate_status(threshold: FailOn, report: &ValidationReport) -> ExitCode {
 /// [`ValidationReport`] (`reconcile`).
 fn gate_counts(policy: FailOn, errors: usize, warnings: usize) -> ExitCode {
     if policy.violated_counts(errors, warnings) {
-        eprintln!(
+        emit_stderr(&format!(
             "gate failed: {} error(s), {} warning(s) at fail-on={}",
             errors,
             warnings,
             policy.as_str()
-        );
+        ));
         ExitCode::from(EXIT_GATE_FAILED)
     } else {
         ExitCode::SUCCESS

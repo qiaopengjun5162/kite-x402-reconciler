@@ -964,6 +964,69 @@ fn cli_does_not_panic_when_stdout_closes_early() {
     );
 }
 
+/// Run the binary with a stderr pipe whose read end is already closed, so
+/// every diagnostic write deterministically hits `BrokenPipe` instead of
+/// racing with the pipe buffer (as `2>&1 | head -1` does in real use).
+fn run_with_closed_stderr(args: &[&str]) -> std::process::ExitStatus {
+    let mut child = bin()
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+    drop(child.stderr.take());
+    child.wait().expect("wait")
+}
+
+#[test]
+fn cli_does_not_panic_when_stderr_closes_early() {
+    let clean = TempLedger::new(
+        "stderr-detached",
+        r#"[{"success":true,"transaction":"0x1","network":"eip155:2424","amount":"100"}]"#,
+    );
+    let dirty = TempLedger::new(
+        "stderr-dirty",
+        r#"[{"success":false,"transaction":"0x1","network":"eip155:2424"}]"#,
+    );
+    let out_path = TempLedger::new("stderr-report", "");
+
+    // Three different diagnostic writes share one contract: the status printed
+    // to stderr ("report written to"), the gate failure, and Failure::exit's
+    // error message. None of them may turn into Rust's panic status 101.
+    assert_eq!(
+        run_with_closed_stderr(&[
+            "report",
+            "--input",
+            clean.path(),
+            "--output",
+            out_path.path(),
+            "--format",
+            "text",
+        ])
+        .code(),
+        Some(0),
+        "a closed diagnostic pipe must not fail a successful report"
+    );
+    assert_eq!(
+        run_with_closed_stderr(&["validate", "--input", dirty.path(), "--fail-on", "error",])
+            .code(),
+        Some(3),
+        "a closed diagnostic pipe must still report the gate status"
+    );
+    assert_eq!(
+        run_with_closed_stderr(&[
+            "validate",
+            "--policy",
+            "/nonexistent/kite-x402-policy.json",
+            "--input",
+            clean.path(),
+        ])
+        .code(),
+        Some(1),
+        "a closed diagnostic pipe must still report a runtime failure"
+    );
+}
+
 #[test]
 fn cli_text_outputs_do_not_let_a_payer_forge_a_summary_line() {
     // An export can carry arbitrary text in `payer`. In text mode the forged

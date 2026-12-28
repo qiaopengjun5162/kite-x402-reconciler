@@ -152,6 +152,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A closed stderr pipe panicked with exit `101`, outside the `0/1/2/3` contract.**
+  stdout already treated `BrokenPipe` as a clean exit, but the diagnostic
+  messages on stderr (`report written to`, `gate failed`, `changeset loosens`,
+  and error reasons) went through `eprintln!`. When a wrapper closed stderr or
+  piped `2>&1 | head -1`, that write panicked: a successful `report -o` exited
+  `101`, a gated ledger exited `101` instead of `3`, and a runtime failure
+  exited `101` instead of `1`. All diagnostics now go through `emit_stderr`,
+  which shares `write_output`'s broken-pipe classification with stdout.
+
 - **A ledger-supplied newline could forge a line in text reports.** HTML
   escapes ledger fields and CSV neutralizes formula cells, but text renderings
   printed external strings verbatim: a `payer` containing
