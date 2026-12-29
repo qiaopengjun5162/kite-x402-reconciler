@@ -21,12 +21,19 @@ fn run(args: &[&str], stdin: Option<&str>) -> Output {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn binary");
     if let Some(input) = stdin {
-        child
+        // Commands that read files instead of stdin (e.g. `reconcile --local
+        // --facilitator`) may exit before consuming piped input. That is a
+        // valid outcome for the assertion below, not a test harness failure.
+        if let Err(err) = child
             .stdin
             .as_mut()
             .expect("stdin")
             .write_all(input.as_bytes())
-            .expect("write stdin");
+        {
+            if err.kind() != std::io::ErrorKind::BrokenPipe {
+                panic!("write stdin: {err}");
+            }
+        }
     }
     child.wait_with_output().expect("wait")
 }
