@@ -225,10 +225,10 @@ impl Changes {
             _ => {
                 let mut parts: Vec<String> = Vec::new();
                 for network in &change.added {
-                    parts.push(format!("+ {network}"));
+                    parts.push(format!("+ {}", crate::report::text_field(network)));
                 }
                 for network in &change.removed {
-                    parts.push(format!("- {network}"));
+                    parts.push(format!("- {}", crate::report::text_field(network)));
                 }
                 format!("{}  {effect}", parts.join(" "))
             }
@@ -860,5 +860,34 @@ mod tests {
             text.contains("\\n"),
             "the injected newline must be visible as an escape:\n{text}"
         );
+    }
+
+    #[test]
+    fn a_control_character_in_a_scope_network_is_escaped_in_text() {
+        // `NetworkId::is_valid` rejects whitespace but not other control
+        // characters, so `eip155:\u{1b}[31m` is a loadable policy network.
+        // `policy show` prints canonical JSON (where serde escapes it) and
+        // ledger text views pass external strings through `text_field`, but
+        // `policy diff` printed the scope's added/removed networks raw: a
+        // policy could carry terminal escape sequences into the reviewer's
+        // terminal. Both directions (added and removed) must stay printable
+        // and visible as escapes.
+        let before = parse(r#"{"version":1,"networks":["eip155:1"]}"#);
+        let after = parse(r#"{"version":1,"networks":["eip155:1","eip155:\u001b[31m"]}"#);
+
+        for result in [
+            PolicyDiff::between(&before, &after),
+            PolicyDiff::between(&after, &before),
+        ] {
+            let text = result.render_text(Path::new("old.json"), Path::new("new.json"));
+            assert!(
+                !text.contains('\u{1b}'),
+                "raw escape sequence reached the text artifact:\n{text:?}"
+            );
+            assert!(
+                text.contains(r"eip155:\u{1b}[31m"),
+                "the escaped network must stay visible:\n{text}"
+            );
+        }
     }
 }

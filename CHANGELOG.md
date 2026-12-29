@@ -152,6 +152,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A control character in a policy's network allowlist reached `policy diff`
+  output raw.** Policy networks reject whitespace but not other control
+  characters, so an entry such as `eip155:\u001b[31m` loads. `policy show`
+  prints canonical JSON (where serde escapes it) and ledger text views pass
+  external strings through `text_field`, but `policy diff` printed the scope's
+  added/removed networks verbatim: a policy could clear or spoof the reviewer's
+  terminal while the exit status still said the change was a loosening. The
+  scope line now escapes those networks like every other text artifact, so
+  ordinary values stay unchanged and control characters remain visible as
+  escapes.
+
 - **A failed settlement was validated as if it had settled.** README already
   records that a failed `SettleResponse` has no on-chain transaction — which is
   why `reconcile` counts it in `skipped_failed` rather than reporting a
