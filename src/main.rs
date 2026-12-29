@@ -313,59 +313,6 @@ fn write_output(writer: &mut impl std::io::Write, text: &str) -> std::result::Re
     write_stream(writer, text).map_err(|err| Failure::Runtime(err.into()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct FailingWriter(std::io::ErrorKind);
-
-    impl std::io::Write for FailingWriter {
-        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::from(self.0))
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Buffers writes like `Stdout`'s `LineWriter` does for JSON (which has no
-    /// trailing newline), and only reports the I/O failure on `flush`.
-    struct FlushFailingWriter;
-
-    impl std::io::Write for FlushFailingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Err(std::io::Error::from(std::io::ErrorKind::Other))
-        }
-    }
-
-    #[test]
-    fn stdout_write_errors_are_classified_not_all_swallowed() {
-        assert!(
-            write_output(&mut FailingWriter(std::io::ErrorKind::BrokenPipe), "x").is_ok(),
-            "a reader that closed the pipe is a clean exit"
-        );
-        assert!(
-            matches!(
-                write_output(&mut FailingWriter(std::io::ErrorKind::Other), "x"),
-                Err(Failure::Runtime(_))
-            ),
-            "other I/O errors must still fail as runtime errors"
-        );
-        assert!(
-            matches!(
-                write_output(&mut FlushFailingWriter, "{\"ok\":true}"),
-                Err(Failure::Runtime(_))
-            ),
-            "a buffered write that fails on flush must not report exit 0 with no output"
-        );
-    }
-}
-
 fn run() -> std::result::Result<ExitCode, Failure> {
     let cli = Cli::parse();
     match cli.command {
@@ -716,5 +663,58 @@ fn gate_counts(policy: FailOn, errors: usize, warnings: usize) -> ExitCode {
         ExitCode::from(EXIT_GATE_FAILED)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingWriter(std::io::ErrorKind);
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(self.0))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Buffers writes like `Stdout`'s `LineWriter` does for JSON (which has no
+    /// trailing newline), and only reports the I/O failure on `flush`.
+    struct FlushFailingWriter;
+
+    impl std::io::Write for FlushFailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::Other))
+        }
+    }
+
+    #[test]
+    fn stdout_write_errors_are_classified_not_all_swallowed() {
+        assert!(
+            write_output(&mut FailingWriter(std::io::ErrorKind::BrokenPipe), "x").is_ok(),
+            "a reader that closed the pipe is a clean exit"
+        );
+        assert!(
+            matches!(
+                write_output(&mut FailingWriter(std::io::ErrorKind::Other), "x"),
+                Err(Failure::Runtime(_))
+            ),
+            "other I/O errors must still fail as runtime errors"
+        );
+        assert!(
+            matches!(
+                write_output(&mut FlushFailingWriter, "{\"ok\":true}"),
+                Err(Failure::Runtime(_))
+            ),
+            "a buffered write that fails on flush must not report exit 0 with no output"
+        );
     }
 }
