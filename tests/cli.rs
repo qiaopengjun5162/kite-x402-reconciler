@@ -26,12 +26,18 @@ fn run(args: &[&str], stdin: Option<&str>) -> Output {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn binary");
     if let Some(input) = stdin {
-        child
+        // Usage-error cases exit before consuming piped stdin; on Linux that
+        // surfaces as BrokenPipe, which is an expected outcome for the assertion.
+        if let Err(err) = child
             .stdin
             .as_mut()
             .expect("stdin")
             .write_all(input.as_bytes())
-            .expect("write stdin");
+        {
+            if err.kind() != std::io::ErrorKind::BrokenPipe {
+                panic!("write stdin: {err}");
+            }
+        }
     }
     child.wait_with_output().expect("wait")
 }
